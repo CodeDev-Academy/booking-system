@@ -1,159 +1,192 @@
-# SESSION_HANDOVER.md — pick up here (cold start)
+# SESSION_HANDOVER.md - pick up here (cold start)
 
-> Read this first, then `AGENTS.md` (rules) and `PROGRESS.md` / `TEST.md` (detail).
-> Written 2026-11-26 after T-790 shipped. Keep this file current when you finish a step.
+> Read this first, then `AGENTS.md` (rules), then `PROGRESS.md` / `TEST.md` (detail).
+> Last updated 2026-11-29 after the security-audit remediation batch (T-791).
 
 ## 1. Where the code is
 
-- **Working branch:** `partner-readiness/phase-1-2` @ `5d298d2` (pushed).
-- **`main` / `origin/main` = `7f8bcd9`. NEVER commit to `main`.** Assert this before and after every push.
-- The branch is 100+ commits ahead of `main`; the merge decision belongs to the owner.
-- Latest commits:
-  - `5d298d2` T-790 dashboard audit fixes (attention_open, phone validation, calendar overflow, timeline labels)
-  - `a2a4716` handover doc update · `dfa3ee7` T-789 workflow 01 inbound auth · `3705ba3` T-789 explicit mock mode + `simulated` status
-  - `e39f0ae` gitignore `.playwright-cli/` · `2395d40` T-788 env contract names · `5c8c657` T-788 real secrets
-  - `afbc22e` docs: security audit run 1 recorded
-  - `050b354` + `96b087e` T-787 follow-up (CalendarWeekView) · `470ab22` + `bcb5d2e` T-787 (dead calendar views)
-  - `6112d90` + `1aaf7f9` T-786 reserve slots · `8c654ce` + `8881277` T-785 lunch wire
-- 8 untracked `.tmp_n8n*.py` scratch files in the root — pre-existing, do not commit.
+- **Working branch:** `partner-readiness/phase-1-2` (pushed to GitHub).
+- **`main` / `origin/main` = `7f8bcd9`. NEVER commit to `main`.** Assert this before and
+  after every push. The branch is 100+ commits ahead of `main`; the merge decision belongs
+  to the owner.
+- **Cold start on a new machine:**
 
-## 2. Just shipped (do not rebuild)
+  ```bash
+  git clone https://github.com/CodeDev-Academy/booking-system.git
+  cd booking-system
+  git checkout partner-readiness/phase-1-2
+  git log --oneline -10        # confirm you are on the latest commit
+  ```
 
-- **T-790 — dashboard audit fixes.** Playwright audit of the live dashboard found four issues:
-  1. **`attention_open` stayed false when there were delivery failures.** Fixed: now opens when
-     failures outnumber successes OR latest event is a failure. The Needs Attention tab now shows
-     patients with chronic delivery problems.
-  2. **No strict E.164 validation.** Added `is_valid_e164()` with strict regex. The seeder's
-     malformed `+0938446407` phone is now rejected at create time.
-  3. **Calendar overflow at 1280px.** Added `min-width: 0` to `.column-calendar-slots` and
-     `.column-doctor-timetable` — fits at 1280px viewport.
-  4. **Timeline labels lied.** A voice call with status `queued` showed "Voice call sent". Now
-     shows actual status: "Voice call queued", "sms failed", "whatsapp simulated", etc.
-- **T-789 — n8n ingestion and delivery honesty (audit F1 + F2).** Workflow 01 now verifies
-  `X-Webhook-Secret` before anything runs (`Verify Intake Secret → IF Intake Authorized → 401`,
-  fail closed on an unset secret); it used to accept any caller. `PROVIDER_MOCK` must now be stated
-  as exactly `true` or `false` in all five adapters — unset used to mean "simulate". A simulator
-  answer (`mock: true`) is logged as the new `InteractionLog` status **`simulated`** (migration
-  `0012`), never `sent`; it ranks below `sent` so a real callback still advances the row. 36 new
-  harness checks + 1 Django test, red first. **Caller note:** anything outside this repo posting to
-  `/webhook/intake` must send the header; nothing in-repo calls it.
-- **T-788 — the two published secrets are gone (audit F3 + F4).** `settings.py` now resolves
-  `DJANGO_SECRET_KEY` through `_resolve_secret_key()`: env value wins, `DEBUG=True` mints an
-  ephemeral per-process key, `DEBUG=False` with no key **refuses to boot**. The
-  `DEV_FALLBACK_WEBHOOK_SECRET` constant and its DEBUG branch are deleted from
-  `webhook_security.py`, so nothing configured = 401 on all five guarded endpoints, in every mode.
-  `backend/.env.example`, `n8n/.env.example` and `docker-compose.yml` were fixed to match the names
-  the code actually reads (they did not). 8 new `SecretHygieneTests`, red first. **Owner still
-  owes:** rotate any environment that used the published values, and declare both variables in
-  `render.yaml` when staging gets set up.
-- **T-787 — dead calendar views deleted.** `CalendarDayView.jsx` + `MasterCalendarGrid.jsx`
-  removed (nothing live imported them; the day view still hardcoded a 12:00–13:00 lunch).
-  The two harnesses that read the dead file as text now pin the live
-  `DoctorGridBookingCalendar.jsx` instead (B5 = clinic-midnight day/month anchors,
-  R4 = open-slot count from real appointments). The third orphan, `CalendarWeekView.jsx`
-  (invented utilisation %), was deleted too on the owner's go-ahead. The calendar folder
-  now holds only components something mounts.
-- **T-785 — lunch is a real setting.** Settings saves flat `lunch_break_start/end` + `working_days`;
-  one clinic-wide hours + lunch control; `GET /calendar/schedule/` returns a `clinic` block; the grid
-  draws the saved lunch interleaved with appointments; no break (start = end) or Sunday draws none.
-- **T-786 — reserve slots are real rows.** `GET/POST /clinic/reserve-slots/`,
-  `DELETE /clinic/reserve-slots/{id}/`; schedule feed returns `reserve_slots`; grid draws real cards +
-  real count; Settings has a Reserve Slots manager (list/add/remove). Refusals: 400 invalid/outside
-  hours/unknown doctor; 409 `RESERVE_OVERLAPS_BOOKING` / `DUPLICATE_RESERVE`.
+- Nothing important lives only on the old laptop any more. The security-audit reports that
+  used to sit outside the repo are now committed under `docs/security-audit/`.
 
-## 3. Run the dev environment
+### Before deleting the old laptop
 
-Servers die often. Restart them:
+Everything reproducible is in git. Only these are **not**:
 
-```powershell
-# backend (from backend/) — NOTE: --noreload, so RESTART after any backend edit
-Start-Process python -ArgumentList "manage.py","runserver","127.0.0.1:8000","--noreload" -WorkingDirectory "<repo>\backend" -WindowStyle Hidden
-# frontend (from frontend/)
-Start-Process npm -ArgumentList "run","dev","--","--port","5173","--strictPort" -WorkingDirectory "<repo>\frontend" -WindowStyle Hidden
-```
+1. `backend/.env` (local only; holds `WEBHOOK_SECRET` and the two n8n webhook URLs).
+   Recreate it from `.env.example` - see section 4.
+2. The n8n instance credentials/API key (stored in `opencode.json` on the old machine,
+   and in the n8n UI). **Rotate the key** rather than copying it.
+3. Any hosting-dashboard secrets (Render/Railway/Vercel env vars). They live in those
+   dashboards, not in git.
+4. `node_modules/`, `.venv/`, `dist/` - reinstall, do not copy.
 
-- Backend `http://127.0.0.1:8000`, frontend `http://localhost:5173`.
-- Login: `admin@clinic.com` / `adminpassword123`. Clinic timezone `Africa/Lagos`.
-- Webhook secret: **not written in this file any more** (audit F3). Read it from `backend/.env`; n8n must carry the same string as `DJANGO_WEBHOOK_SECRET`. The old literal is retired.
-- Settings route is `/admin/settings`; calendar `/calendar`; queue `/queue`.
-- **Browser auth** (for the in-app browser): fetch `POST /api/v1/auth/login/`, then set localStorage
-  `cbs_auth_token`, `cbs_refresh_token`, and `cbs_auth_session` =
-  `{"state":{"isAuthenticated":true,"currentStaff":<user>,"pin":""},"version":0}`. Reload.
-- Data loads async — wait for a real string ("visits this week", "Weekly Operating Hours") before reading the DOM.
+## 2. State of the work
 
-## 4. Gates (run before committing)
+Everything below is committed, tested and pushed. Do not rebuild it.
 
-```powershell
-# frontend harnesses (from frontend/) — expect 17 files, 229/229 checks
-Get-ChildItem tests -Filter *.js | ForEach-Object { node $_.FullName }
+### Product work (earlier sessions)
+
+- **T-785** lunch is a real setting; **T-786** reserve slots are real rows.
+- **T-787** dead calendar views deleted (`CalendarDayView`, `MasterCalendarGrid`,
+  `CalendarWeekView`).
+- **T-788** the two published secrets are gone: `_resolve_secret_key()` refuses to boot in
+  production without `DJANGO_SECRET_KEY`; `DEV_FALLBACK_WEBHOOK_SECRET` deleted;
+  `.env.example` files and `docker-compose.yml` corrected.
+- **T-789** n8n workflow `01` authenticates every intake call (verify -> IF -> 401, fail
+  closed); `PROVIDER_MOCK` must be exactly `true`/`false`; simulator answers are logged as
+  the new `simulated` status (migration `0012`).
+- **T-790** dashboard audit fixes: `attention_open` policy, strict E.164 phone validation,
+  calendar overflow at 1280px, honest timeline labels.
+
+### Security audit remediation (T-791, this batch)
+
+Full record: `docs/security-audit/run-1/` and `docs/security-audit/run-2/`
+(`REPORT.md` has the status table; `FINDINGS-DETAIL.md` has evidence + fix + how to verify).
+
+| ID | Finding | Status |
+| :--- | :--- | :--- |
+| F0 | n8n intake webhook unauthenticated | fixed (T-789) |
+| F1 | `PROVIDER_MOCK` unset meant "simulate" | fixed (T-789) |
+| F2 | shared webhook secret published in git | fixed (T-788) |
+| F3 | Render had no `DJANGO_SECRET_KEY` | fixed: boot refuses; `render.yaml` now declares it |
+| F4 | JWT stored in `localStorage` | **fixed**: memory access token + HttpOnly refresh cookie |
+| F5 | JWT accepted in query strings | **fixed**: `SSEAuthentication` only on the stream route |
+| F6 | `CF-Connecting-IP` trusted from anyone | **fixed**: trusted only from Cloudflare ranges |
+| F7 | non-Telegram webhooks skipped the secret | fixed (earlier) |
+| F8 | logout did not revoke the refresh token | **fixed**: cache blacklist, 401 `REFRESH_TOKEN_REVOKED` |
+| F9 | `bool("false") == True` on admin flags | **fixed**: strict `parse_bool()` |
+| F10 | demo seeder ran on every production boot | **fixed**: demo records are opt-in; clinic edits survive |
+
+Notes a future session needs:
+
+- **F4 changed the auth model.** The browser keeps the access token in a module variable
+  (`apiService.js`) and the refresh token only in the HttpOnly cookie. Every request sends
+  `credentials: 'include'`. On boot `refreshSession()` re-arms the session from the cookie.
+  The SSE stream no longer carries `?token=`.
+  `AUTH_COOKIE_SAMESITE` (default `Lax`) must be set to `None` on a **cross-site** deploy
+  (vercel.app dashboard -> railway.app API); `None` requires HTTPS.
+- **F9** added `backend/appointments/coercion.py::parse_bool`. Use it anywhere a request
+  body carries a boolean; never `bool(value)`.
+- **F10** `seed_clinic` now only ensures reference data (clinic row, staff, doctors,
+  services) and never overwrites dashboard edits. Demo patients require
+  `SEED_DEMO_DATA=1` or `seed_clinic --demo`.
+- A small related fix: login/refresh/logout now run with `authentication_classes = []`, so
+  an expired access cookie can never block a sign-in or a refresh.
+
+## 3. Gates (run these before every commit)
+
+```bash
+# Backend (about 6 minutes)
+cd backend
+python manage.py test appointments --no-input
+python manage.py makemigrations --check --dry-run
+
+# Frontend (17 harnesses, about 20 seconds)
+cd frontend
+node tests/test_session_flow.js      # and every other tests/test_*.js
 npm run build
-# backend (from backend/) - expect 530/530 OK
-python manage.py test appointments --verbosity 1
+
+# n8n (11 harnesses, Node only)
+node n8n/tests/test_lognodes.js      # and every other n8n/tests/test_*.js
 ```
 
-Current truth: **17 harnesses 229/229 · 11 n8n harnesses green · build clean · Django 530/530 OK.**
+Last green run: Django **539/539**, frontend **17/17 harnesses (233 checks)**,
+n8n **11/11 harnesses**, `npm run build` clean, `makemigrations --check` clean.
 
-## 5. How we work (non-negotiable)
+## 4. Setup on a fresh machine
 
-- **Red-first:** write the failing test/harness, see it red, then implement to green.
-- **One small verified step at a time.** No big-bang builds. Owner approves scope before building.
-- **Commits:** code + harness first, docs second. Never commit `main`.
-- **Django owns all placement/wording/refusal text.** n8n only delivers. Frontend surfaces the server's sentence.
-- **Frontend logic vs design split:** state/API/countdown in `stores/`, `hooks/`, `services/`;
-  `components/` are presentational. Warm light theme (stone/white/black/amber), no navy/sky-blue.
-- **Sync docs** on every change: `TEST.md`, `PROGRESS.md`, `API_REFERENCE.md`, and others as needed.
-- After a step: update this file + `PROGRESS.md`.
+```bash
+# Backend
+cd backend
+python -m venv .venv
+.venv\Scripts\activate            # Windows;  source .venv/bin/activate on macOS/Linux
+pip install -r requirements.txt
+copy .env.example .env            # then fill DJANGO_SECRET_KEY and WEBHOOK_SECRET
+python manage.py migrate
+set SEED_DEMO_PASSWORDS=1 && python manage.py seed_clinic --demo
+python manage.py runserver 8000
 
-## 6. Dev database state
+# Frontend (second terminal)
+cd frontend
+npm install
+npm run dev
+```
 
-- 3 doctors (Bello, Okafor, Babawo), real appointments, ~13 seed emergency reserves, recalls.
-- Lunch currently at the clinic default **13:00–14:00** (a legitimate value; set it in Settings to change).
-- Migrations `0001`–`0011` applied **locally only**. Reseed with `python manage.py seed_clinic`.
-- `backend/.env` has only `WEBHOOK_SECRET`. **No `TELEGRAM_BOT_TOKEN`** → Telegram sends record
-  `failed, "Telegram is not configured (no bot token)"`.
+- **Seeded logins** exist only when `SEED_DEMO_PASSWORDS=1` is set at seed time
+  (otherwise passwords are random and printed once). With it set:
+  `amina@clinic.com` / `password123`, `sarah@clinic.com` / `password123`,
+  `chioma@clinic.com` / `password123`, `admin@clinic.com` / `adminpassword123`.
+- Routes: `/login`, `/queue`, `/calendar`, `/live-visits`, `/admin/staff`,
+  `/admin/settings`, public booking `/book`.
+- Health check is **`/api/v1/health/`** (not `/health/`).
+- `backend/.env` is git-ignored, so it did **not** travel with the repo. Recreate it from
+  `.env.example`. Generate a new `DJANGO_SECRET_KEY`:
+  `python -c "import secrets; print(secrets.token_urlsafe(50))"`.
 
-## 7. Blocked / known gaps
+## 5. What is still open
 
-- **Staging deploy** awaits Railway/Vercel access; migrations 0009–0011 not run there.
-- **Telegram token** missing (owner action). Partner creds absent (VoiceBip, Meta WhatsApp).
-- **CI, Docker, Postgres/MySQL** verification not started (SQLite only so far).
-- No known dead calendar components left (T-787 removed all three orphans); the CSS classes
-  they used may still sit in `calendar.css` — harmless, prune only if it bothers you.
+### Needs a deployed instance (cannot be tested locally)
 
-## 8. Next candidates (owner chooses)
+- **F11** SSE CORS with credentials - confirm `Access-Control-Allow-Origin` is the clinic's
+  frontend, not `*`.
+- **F12** patient text inside n8n expressions - inject `{{ ... }}` in a note and confirm it
+  is not evaluated.
+- **F13** DEBUG-mode Telegram webhook accepts payloads without a secret - confirm
+  `DEBUG=False` everywhere deployed.
+- **F14** SQLite file on disk - move to Postgres for production.
 
-**Security audit run 1 (2026-11-25) reorders these.** Report:
-`C:\Users\User\security-audit-skill\booking-system\run-1\REPORT.md` (11 confirmed, 5 open).
+### Owner actions (code cannot do these)
 
-1. ~~Rotate + require the two shared secrets~~ — **done in code (T-788)**: fallbacks deleted,
-   boot refuses without a key, examples and docs scrubbed. **Still owed:** generate fresh values
-   for this machine and any deployed host, and add `DJANGO_SECRET_KEY` + `WEBHOOK_SECRET` to
-   `render.yaml` during the staging step.
-2. ~~Add the missing verify node to n8n workflow 01~~ — **done (T-789)**: verify → IF → 401 trio,
-   fail closed on an unset secret.
-3. ~~Make `PROVIDER_MOCK` explicit and downgrade `mock:true`~~ — **done (T-789)**: only `true`/`false`
-   accepted (throws otherwise), and a simulator answer is logged as the new `simulated` status
-   (migration `0012`) instead of `sent`.
-4. **Stop `seed_clinic` on boot** (`render.yaml:12`, `Procfile:1`) and gate it behind
-   `SEED_CLINIC_ALLOWED=1`.
-5. Then the session model: cookie-only auth, JWT blacklist on logout/reset, query-param auth
-   narrowed to the stream route; fix `bool()` casts at `views_auth.py:504,675`.
-6. Deploy staging (Railway/Vercel) + run migrations **0009–0012** there.
-7. Add the Telegram bot token and prove a real send.
-8. The `main` merge decision (100+ commits ahead).
-9. CI / Docker / Postgres verification (`select_for_update` is untested on the engine that matters).
-10. Dead code + performance cleanup: see `run-1\ENGINEERING-REVIEW.md`
-    (`DoctorScheduleSummaryStrip.jsx`, `neonAuth.js`, 16 unused exports, 8 `.tmp_n8n*.py`,
-    duplicate `resolve_doctor_or_default`, N+1 in `DoctorWorkloadView`, no idempotency pruning).
+1. Rotate any secret that used the published values (`clinic_dev_secret_2026`, the old
+   template signing key) on every host that ever ran them.
+2. Add `DJANGO_SECRET_KEY`, `WEBHOOK_SECRET`, `TELEGRAM_BOT_TOKEN` in the hosting dashboard
+   (`render.yaml` now prompts for the first two).
+3. The n8n API key is stored in plain text in `C:\Users\User\.config\opencode\opencode.json`
+   on the old laptop - revoke/rotate it if that machine is being retired.
+4. Deploy staging (Railway/Vercel) and run migrations **0009-0012** there.
 
-## 9. Key files
+### Optional cleanup (from `docs/security-audit/run-1/ENGINEERING-REVIEW.md`)
 
-- Backend API: `backend/appointments/views_clinic.py`, `urls.py`, `serializers_clinic.py`, `models.py`,
-  engine `services/availability.py` + `services/slot_rules.py`, tests `tests.py`.
-- Frontend stores: `useSettingsStore.js`, `useCalendarStore.js`; hook `useClinicSettings.js`;
-  API client `services/apiService.js`; clinic clock `services/clinicTimeService.js`.
-- Grid: `components/calendar/DoctorGridBookingCalendar.jsx`.
-- Settings UI: `views/SettingsView.jsx`, `components/settings/OperatingHoursBento.jsx`,
-  `components/settings/ReserveSlotsBento.jsx`, styles `styles/components/settings.css`.
-- Harnesses: `frontend/tests/test_settings_truth.js` (lunch), `test_reserve_slots.js` (reserves),
-  `test_impeccable_ui.js`, `test_calendar_truth.js`.
+`DoctorScheduleSummaryStrip.jsx`, `neonAuth.js`, ~16 unused exports, duplicate
+`resolve_doctor_or_default`, an N+1 in `DoctorWorkloadView`, no idempotency-key pruning,
+and unused CSS left behind by the deleted calendar views.
+
+### The big pending decision
+
+`main` is 100+ commits behind the working branch. Merging is the owner's call.
+
+## 6. House rules that keep this repo sane
+
+- One small verifiable step at a time; tests first (red), then green, then docs.
+- **Django owns all placement/wording/refusal text.** n8n only delivers. The frontend
+  shows the server's own sentence.
+- Logic lives in `stores/`, `hooks/`, `services/`; `components/` are presentational.
+- Sync `PROGRESS.md`, `TEST.md`, `API_REFERENCE.md` and this file with every change.
+- Never commit `main`. Never commit a real secret, token or `.env`.
+
+## 7. Key files for the next session
+
+- Auth: `backend/appointments/authentication.py` (`CookieJWTAuthentication`,
+  `SSEAuthentication`), `views_auth.py` (login/refresh/logout/PIN/admin staff),
+  `coercion.py` (`parse_bool`), `frontend/src/services/apiService.js`,
+  `frontend/src/stores/useAuthStore.js`.
+- Security helpers: `backend/appointments/webhook_security.py` (shared secret),
+  `views_booking.py::get_client_ip` (Cloudflare ranges).
+- Seeder: `backend/appointments/management/commands/seed_clinic.py`.
+- Realtime: `backend/appointments/views_realtime.py` (SSE + inbound webhooks).
+- Frontend harnesses: `frontend/tests/test_session_flow.js` (auth contract),
+  `test_staff_truth.js`, `test_queue_tabs.js`, `test_calendar_truth.js`.
+- n8n: `n8n/workflows/*.json`, harnesses in `n8n/tests/`, docs in `n8n/docs/`.

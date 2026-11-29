@@ -1,0 +1,25 @@
+{
+  "run_id": "booking-system-run-1",
+  "repo": "booking-system",
+  "target": "C:/Users/User/.gemini/antigravity/scratch/booking-system",
+  "source_ref": "partner-readiness/phase-1-2 @ 96b087e (worktree clean except 8 untracked .tmp_n8n*.py scratch files)",
+  "profile": "standard",
+  "scope_paths": ["backend/", "frontend/src", "frontend/tests", "frontend/e2e", "n8n/", "render.yaml", "Procfile", ".gitignore", "requirements.txt"],
+  "execution_policy": "sandboxed-source-and-local-only",
+  "companion_files": ["ATTACK-CLASSES.md", "WEB-PROTOCOL-AND-AUTH.md", "CLIENT-SIDE.md", "CLOUD-AND-DEPLOYMENT.md", "SUPPLY-CHAIN-AND-RELEASE.md", "DATA-ISOLATION-AND-LIFECYCLE.md", "PROTOCOLS-RPC-AND-MESSAGING.md"],
+  "prior_runs": [],
+  "shared_file_owners": {
+    "run-metadata.json": "parent",
+    "architecture.md": "parent",
+    "coverage-ledger.json": "parent",
+    "findings.json": "parent",
+    "REPORT.md": "parent",
+    "FINDINGS-DETAIL.md": "parent",
+    "NEEDS-VALIDATION.md": "parent",
+    "ENGINEERING-REVIEW.md": "parent"
+  },
+  "run_status": "incomplete",
+  "incomplete_reason": "delegated_agents_unavailable: the platform refused all sub-agent launches with a free-usage limit, so Phase 2 hunter waves and Phase 3 and Phase 5 independent verification by fresh agents did not run. All reconnaissance, hunting and validation in this run was performed by the parent agent on source only. Also recorded: the skill's own validate-findings.cjs and validate-coverage-ledger.cjs cannot open files on this Windows host (they require OS-enforced no-follow, non-blocking reads), so the artifacts were checked structurally against report-schema.json by an equivalent local script instead.",
+  "no_live_probing": "No request was sent to any deployed, shared or third-party endpoint. No target-controlled code was executed, because no OS-enforced sandbox was available on this host. Every confirmed record rests on source trace only, and each carries an owner-run validation step.",
+  "coverage_statement": "One run over 14 planned coverage units: 11 assessed, 3 deferred (host config, staging environment, non-SQLite engines). A single pass is not complete coverage, and this run was parent-only."
+}

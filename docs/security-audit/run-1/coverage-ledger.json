@@ -1,0 +1,682 @@
+[
+  {
+    "coverage_id": "Browser%20client::API%20data%20-%3E%20rendered%20DOM::frontend%2Frendering::script-injection",
+    "canonical_refs": {
+      "surface": "Browser client",
+      "boundary": "API data -> rendered DOM",
+      "subsystem": "frontend/rendering",
+      "attack_class": "script-injection"
+    },
+    "surface": "Browser client",
+    "boundary": "API data -> rendered DOM",
+    "subsystem": "frontend/rendering",
+    "attack_class": "script-injection",
+    "starting_paths": [
+      "frontend/src"
+    ],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [
+      "CLIENT-SIDE"
+    ],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "covered",
+    "agent_id": "lead-review",
+    "reviewed_paths": [
+      "frontend/src"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "frontend/src"
+        ],
+        "invariant": "no API or patient-supplied string reaches an HTML sink",
+        "method": "source",
+        "result": "PASS - zero dangerouslySetInnerHTML, innerHTML, document.write, eval, new Function or data-driven window.open in frontend/src",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "Browser%20client::stored%20XSS%20or%20local%20access%20-%3E%20staff%20session::frontend%2Ftoken-storage::credential-exposure",
+    "canonical_refs": {
+      "surface": "Browser client",
+      "boundary": "stored XSS or local access -> staff session",
+      "subsystem": "frontend/token-storage",
+      "attack_class": "credential-exposure"
+    },
+    "surface": "Browser client",
+    "boundary": "stored XSS or local access -> staff session",
+    "subsystem": "frontend/token-storage",
+    "attack_class": "credential-exposure",
+    "starting_paths": [
+      "frontend/src/stores/useAuthStore.js",
+      "frontend/src/services/apiService.js"
+    ],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "candidate",
+    "agent_id": "lead-review",
+    "reviewed_paths": [
+      "frontend/src/stores/useAuthStore.js",
+      "frontend/src/services/apiService.js"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "frontend/src/stores/useAuthStore.js"
+        ],
+        "invariant": "session credentials are unreachable to page script",
+        "method": "source",
+        "result": "FAIL - access and refresh tokens are written to localStorage (useAuthStore.js:137,142; apiService.js:60,140,746)",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [
+      "cbs-tokens-in-localstorage"
+    ],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "Build%20and%20release::repository%20-%3E%20deployed%20runtime::backend%2Fdeploy-config::insecure-defaults",
+    "canonical_refs": {
+      "surface": "Build and release",
+      "boundary": "repository -> deployed runtime",
+      "subsystem": "backend/deploy-config",
+      "attack_class": "insecure-defaults"
+    },
+    "surface": "Build and release",
+    "boundary": "repository -> deployed runtime",
+    "subsystem": "backend/deploy-config",
+    "attack_class": "insecure-defaults",
+    "starting_paths": [
+      "backend/core/settings.py",
+      "render.yaml",
+      "backend/Procfile",
+      ".gitignore"
+    ],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [
+      "CLOUD-AND-DEPLOYMENT",
+      "SUPPLY-CHAIN-AND-RELEASE"
+    ],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "covered",
+    "agent_id": "lead-review",
+    "reviewed_paths": [
+      "backend/core/settings.py",
+      "render.yaml",
+      "backend/Procfile",
+      ".gitignore"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "backend/core/settings.py",
+          "render.yaml"
+        ],
+        "invariant": "the signing key is supplied by the deployment, never by a source constant",
+        "method": "source",
+        "result": "FAIL WITH FINDING - render.yaml envVars omits DJANGO_SECRET_KEY while settings.py:20 falls back to a committed string; carried as cbs-predictable-secret-key",
+        "artifact": null
+      },
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          ".gitignore",
+          "backend"
+        ],
+        "invariant": "no database, env file or build output is tracked",
+        "method": "source",
+        "result": "PASS - git ls-files shows only .env.example files tracked",
+        "artifact": null
+      },
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "render.yaml",
+          "backend/Procfile"
+        ],
+        "invariant": "a deploy never writes demo patients into a live clinic database",
+        "method": "source",
+        "result": "FAIL WITH FINDING - both run seed_clinic on every boot; carried as cbs-seeder-on-deploy",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "Datastore%20engine::SQLite%20-%3E%20Postgres%2FMySQL::backend%2Fdatabase-engine::portability",
+    "canonical_refs": {
+      "surface": "Datastore engine",
+      "boundary": "SQLite -> Postgres/MySQL",
+      "subsystem": "backend/database-engine",
+      "attack_class": "portability"
+    },
+    "surface": "Datastore engine",
+    "boundary": "SQLite -> Postgres/MySQL",
+    "subsystem": "backend/database-engine",
+    "attack_class": "portability",
+    "starting_paths": [],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "deferred",
+    "agent_id": null,
+    "reviewed_paths": [],
+    "local_checks": [],
+    "result_fingerprints": [],
+    "unresolved": [
+      "The suite has only ever run on SQLite and no Postgres container exists in the repo, so locking behaviour (select_for_update) and the two coexisting psycopg drivers are unverified here."
+    ]
+  },
+  {
+    "coverage_id": "Deployment::repo%20config%20-%3E%20running%20staging%20instance::ops%2Fstaging::configuration-drift",
+    "canonical_refs": {
+      "surface": "Deployment",
+      "boundary": "repo config -> running staging instance",
+      "subsystem": "ops/staging",
+      "attack_class": "configuration-drift"
+    },
+    "surface": "Deployment",
+    "boundary": "repo config -> running staging instance",
+    "subsystem": "ops/staging",
+    "attack_class": "configuration-drift",
+    "starting_paths": [],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "deferred",
+    "agent_id": null,
+    "reviewed_paths": [],
+    "local_checks": [],
+    "result_fingerprints": [],
+    "unresolved": [
+      "Staging is not deployed (migrations 0009-0011 unrun, no Railway/Vercel access), so DEBUG, HSTS, TLS, ALLOWED_HOSTS and the effective webhook secret cannot be observed. Every finding that depends on those facts is reported as needs_validation."
+    ]
+  },
+  {
+    "coverage_id": "HTTP%20API::lower-privilege%20staff%20-%3E%20admin-only%20state::backend%2Fauthorization::privilege-and-validation",
+    "canonical_refs": {
+      "surface": "HTTP API",
+      "boundary": "lower-privilege staff -> admin-only state",
+      "subsystem": "backend/authorization",
+      "attack_class": "privilege-and-validation"
+    },
+    "surface": "HTTP API",
+    "boundary": "lower-privilege staff -> admin-only state",
+    "subsystem": "backend/authorization",
+    "attack_class": "privilege-and-validation",
+    "starting_paths": [
+      "backend/appointments/views_clinic.py",
+      "backend/appointments/views_auth.py",
+      "backend/appointments/permissions.py",
+      "backend/appointments/serializers_clinic.py"
+    ],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [
+      "WEB-PROTOCOL-AND-AUTH"
+    ],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "covered",
+    "agent_id": "lead-review",
+    "reviewed_paths": [
+      "backend/appointments/views_clinic.py",
+      "backend/appointments/views_auth.py",
+      "backend/appointments/permissions.py",
+      "backend/appointments/serializers_clinic.py"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "backend/appointments/views_auth.py",
+          "backend/appointments/views_clinic.py"
+        ],
+        "invariant": "every view declares an explicit permission class",
+        "method": "source",
+        "result": "PASS - the full matrix was read; only intended endpoints are AllowAny and each guards internally",
+        "artifact": null
+      },
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "backend/appointments/views_auth.py"
+        ],
+        "invariant": "is_active is interpreted as a real boolean",
+        "method": "source",
+        "result": "FAIL WITH FINDING - bool() of a non-empty string is True (views_auth.py:504, 675); carried as cbs-is-active-string-truthiness",
+        "artifact": null
+      },
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "backend/appointments/serializers_clinic.py"
+        ],
+        "invariant": "integration secrets are never returned below clinic_admin",
+        "method": "source",
+        "result": "PASS with a name-based allowlist weakness (serializers_clinic.py:10,115-142) - hardening note",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "HTTP%20API::remote%20client%20-%3E%20booking%20intake%20abuse%20control::backend%2Fpublic-intake::rate-limit-bypass",
+    "canonical_refs": {
+      "surface": "HTTP API",
+      "boundary": "remote client -> booking intake abuse control",
+      "subsystem": "backend/public-intake",
+      "attack_class": "rate-limit-bypass"
+    },
+    "surface": "HTTP API",
+    "boundary": "remote client -> booking intake abuse control",
+    "subsystem": "backend/public-intake",
+    "attack_class": "rate-limit-bypass",
+    "starting_paths": [
+      "backend/appointments/views_booking.py"
+    ],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [
+      "WEB-PROTOCOL-AND-AUTH"
+    ],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "covered",
+    "agent_id": "lead-review",
+    "reviewed_paths": [
+      "backend/appointments/views_booking.py",
+      "backend/appointments/serializers_booking.py"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "backend/appointments/views_booking.py"
+        ],
+        "invariant": "the intake rate limit cannot be bypassed by a request header the client controls",
+        "method": "source",
+        "result": "FAIL WITH FINDING - CF-Connecting-IP is trusted unconditionally (views_booking.py:72-95); recorded as cbs-cf-connecting-ip-trusted in the report and carried as a hardening item for this run",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "HTTP%20API::unauthenticated%20caller%20-%3E%20clinic%20secret::backend%2Fwebhooks::shared-secret-inbound",
+    "canonical_refs": {
+      "surface": "HTTP API",
+      "boundary": "unauthenticated caller -> clinic secret",
+      "subsystem": "backend/webhooks",
+      "attack_class": "shared-secret-inbound"
+    },
+    "surface": "HTTP API",
+    "boundary": "unauthenticated caller -> clinic secret",
+    "subsystem": "backend/webhooks",
+    "attack_class": "shared-secret-inbound",
+    "starting_paths": [
+      "backend/appointments/services/webhook_security.py",
+      "n8n/.env.example",
+      "backend/appointments/views_realtime.py"
+    ],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "candidate",
+    "agent_id": "lead-review",
+    "reviewed_paths": [
+      "backend/appointments/services/webhook_security.py",
+      "n8n/.env.example",
+      "backend/appointments/views_realtime.py"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "backend/appointments/services/webhook_security.py"
+        ],
+        "invariant": "the guarded endpoints require a secret that is not published in the repository",
+        "method": "source",
+        "result": "FAIL - the shipped example value is a literal in version control (webhook_security.py:26, n8n/.env.example:20)",
+        "artifact": null
+      },
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "backend/appointments/views_realtime.py"
+        ],
+        "invariant": "every inbound webhook path authenticates before writing",
+        "method": "source",
+        "result": "FAIL - a non-Telegram payload skips the secret check and still writes rows (views_realtime.py:138-200)",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [
+      "cbs-published-webhook-secret",
+      "cbs-unauth-webhook-row-writes"
+    ],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "HTTP%20API::unauthenticated%20caller%20-%3E%20staff%20session::backend%2Fauth::authentication-and-session",
+    "canonical_refs": {
+      "surface": "HTTP API",
+      "boundary": "unauthenticated caller -> staff session",
+      "subsystem": "backend/auth",
+      "attack_class": "authentication-and-session"
+    },
+    "surface": "HTTP API",
+    "boundary": "unauthenticated caller -> staff session",
+    "subsystem": "backend/auth",
+    "attack_class": "authentication-and-session",
+    "starting_paths": [
+      "backend/appointments/views_auth.py",
+      "backend/appointments/authentication.py",
+      "backend/core/settings.py"
+    ],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "candidate",
+    "agent_id": "lead-review",
+    "reviewed_paths": [
+      "backend/appointments/views_auth.py",
+      "backend/appointments/authentication.py",
+      "backend/core/settings.py"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "backend/appointments/authentication.py"
+        ],
+        "invariant": "token accepted only from a header or HttpOnly cookie",
+        "method": "source",
+        "result": "FAIL - query parameters token/ticket authenticate every endpoint (authentication.py:39-42)",
+        "artifact": null
+      },
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "backend/appointments/views_auth.py"
+        ],
+        "invariant": "logout and deactivation revoke bearer credentials server-side",
+        "method": "source",
+        "result": "FAIL - logout deletes cookies only; SIMPLE_JWT has no blacklist (settings.py:153-159)",
+        "artifact": null
+      },
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "backend/appointments/views_auth.py"
+        ],
+        "invariant": "a failed login cannot enumerate staff and cannot lock a real user out permanently",
+        "method": "source",
+        "result": "OBSERVED - 403 DOCTOR_LOGIN_FORBIDDEN distinguishes clinician accounts and the lockout key is per-email (views_auth.py:70-81, 148-170)",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [
+      "cbs-query-param-authentication",
+      "cbs-no-refresh-revocation"
+    ],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "Persistence::database%20read%20-%3E%20patient%20identity%20disclosure::backend%2Fdata-model::pii-at-rest-and-lifecycle",
+    "canonical_refs": {
+      "surface": "Persistence",
+      "boundary": "database read -> patient identity disclosure",
+      "subsystem": "backend/data-model",
+      "attack_class": "pii-at-rest-and-lifecycle"
+    },
+    "surface": "Persistence",
+    "boundary": "database read -> patient identity disclosure",
+    "subsystem": "backend/data-model",
+    "attack_class": "pii-at-rest-and-lifecycle",
+    "starting_paths": [
+      "backend/appointments/models.py",
+      "backend/appointments/migrations",
+      "backend/core/settings.py"
+    ],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [
+      "DATA-ISOLATION-AND-LIFECYCLE"
+    ],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "covered",
+    "agent_id": "lead-review",
+    "reviewed_paths": [
+      "backend/appointments/models.py",
+      "backend/core/settings.py"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "backend/appointments/models.py"
+        ],
+        "invariant": "identifiers used in public surfaces are unguessable and PHI is accountable",
+        "method": "source",
+        "result": "PASS - UUID primary keys, unique request codes, telegram_link_token (models.py:474,493,512-548); no encryption at rest and SQLite is the default, both deployment-dependent",
+        "artifact": null
+      },
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "backend/appointments/models.py"
+        ],
+        "invariant": "audit and idempotency rows are bounded",
+        "method": "source",
+        "result": "OBSERVED - IdempotencyKey.expires_at is written but never enforced or pruned (models.py:736-745)",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "Runtime%20host::developer%20machine%20-%3E%20n8n%20control%20plane::host%2Fconfig::credential-storage",
+    "canonical_refs": {
+      "surface": "Runtime host",
+      "boundary": "developer machine -> n8n control plane",
+      "subsystem": "host/config",
+      "attack_class": "credential-storage"
+    },
+    "surface": "Runtime host",
+    "boundary": "developer machine -> n8n control plane",
+    "subsystem": "host/config",
+    "attack_class": "credential-storage",
+    "starting_paths": [],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "deferred",
+    "agent_id": null,
+    "reviewed_paths": [],
+    "local_checks": [],
+    "result_fingerprints": [],
+    "unresolved": [
+      "A live n8n API key is stored in the user-level opencode.json on this machine; it is outside the repository so it was not opened or tested in this run and needs an owner action, not a code change."
+    ]
+  },
+  {
+    "coverage_id": "Test%20surface::harness%20suite%20-%3E%20real%20coverage::frontend%2Ftests::test-integrity",
+    "canonical_refs": {
+      "surface": "Test surface",
+      "boundary": "harness suite -> real coverage",
+      "subsystem": "frontend/tests",
+      "attack_class": "test-integrity"
+    },
+    "surface": "Test surface",
+    "boundary": "harness suite -> real coverage",
+    "subsystem": "frontend/tests",
+    "attack_class": "test-integrity",
+    "starting_paths": [
+      "frontend/tests",
+      "backend/appointments/tests.py"
+    ],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "covered",
+    "agent_id": "lead-review",
+    "reviewed_paths": [
+      "frontend/tests/test_clinic_time.js",
+      "frontend/tests/test_no_demo_seeds.js",
+      "backend/appointments/tests.py"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "frontend/tests/test_clinic_time.js",
+          "frontend/tests/test_no_demo_seeds.js"
+        ],
+        "invariant": "harnesses assert on files that are actually mounted",
+        "method": "source",
+        "result": "PASS after T-787 - the two checks that read a deleted dead component were re-pointed at the live grid; 229/229 harness checks and 521/521 Django tests were run green in this session",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "Workflow%20automation::clinic%20config%20-%3E%20patient%20delivery%20truth::n8n%2Fprovider-adapter::silent-failure-as-success",
+    "canonical_refs": {
+      "surface": "Workflow automation",
+      "boundary": "clinic config -> patient delivery truth",
+      "subsystem": "n8n/provider-adapter",
+      "attack_class": "silent-failure-as-success"
+    },
+    "surface": "Workflow automation",
+    "boundary": "clinic config -> patient delivery truth",
+    "subsystem": "n8n/provider-adapter",
+    "attack_class": "silent-failure-as-success",
+    "starting_paths": [
+      "n8n/workflows/05_slot_offer_dispatcher.json",
+      "n8n/workflows/06_provider_simulator.json",
+      "n8n/.env.example"
+    ],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "candidate",
+    "agent_id": "lead-review",
+    "reviewed_paths": [
+      "n8n/workflows/05_slot_offer_dispatcher.json",
+      "n8n/workflows/06_provider_simulator.json",
+      "n8n/workflows/02_hold_and_offer_expiry_cron.json",
+      "n8n/.env.example"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "n8n/workflows/05_slot_offer_dispatcher.json",
+          "n8n/workflows/02_hold_and_offer_expiry_cron.json"
+        ],
+        "invariant": "a deployment that forgets a live-mode flag sends nothing and reports nothing as sent",
+        "method": "source",
+        "result": "FAIL - PROVIDER_MOCK defaults to true when unset, and the simulator returns status sent which the log nodes accept",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [
+      "cbs-provider-mock-default-true"
+    ],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "Workflow%20automation::external%20caller%20-%3E%20n8n%20workflow%20execution::n8n%2Fworkflow-01::missing-inbound-authentication",
+    "canonical_refs": {
+      "surface": "Workflow automation",
+      "boundary": "external caller -> n8n workflow execution",
+      "subsystem": "n8n/workflow-01",
+      "attack_class": "missing-inbound-authentication"
+    },
+    "surface": "Workflow automation",
+    "boundary": "external caller -> n8n workflow execution",
+    "subsystem": "n8n/workflow-01",
+    "attack_class": "missing-inbound-authentication",
+    "starting_paths": [
+      "n8n/workflows/01_intake_webhook.json"
+    ],
+    "ordinary_attack_class_block": "included",
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "none",
+    "attempts": [],
+    "wave": 1,
+    "status": "candidate",
+    "agent_id": "lead-review",
+    "reviewed_paths": [
+      "n8n/workflows/01_intake_webhook.json",
+      "n8n/workflows/05_slot_offer_dispatcher.json",
+      "n8n/workflows/04_patient_response_handler.json"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "lead-review",
+        "reviewed_paths": [
+          "n8n/workflows/01_intake_webhook.json"
+        ],
+        "invariant": "every patient-facing n8n webhook verifies the shared secret before running the graph",
+        "method": "source",
+        "result": "FAIL - workflow 01 has no verification node while 04/05/07/08 all do",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [
+      "cbs-n8n-intake-webhook-open"
+    ],
+    "unresolved": []
+  }
+]

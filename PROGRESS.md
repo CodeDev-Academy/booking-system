@@ -3294,6 +3294,44 @@ breaks.
 **Gates.** Django **530/530**, frontend **229/229** (17 harnesses), n8n **11/11**, build clean,
 `makemigrations --check` clean.
 
+## Security audit remediation (2026-11-29, T-791)
+
+**The problem.** Two audit runs left eleven confirmed findings. The remaining medium ones
+after T-788/T-789/T-790 were: tokens stored in `localStorage` (F4), logout that never revoked
+the refresh token (F8), `CF-Connecting-IP` trusted from any caller (F6), admin `is_active`
+flags parsed with `bool()` so the string `"false"` reactivated an account (F9), and a demo
+seeder that ran on every production boot and overwrote dashboard edits (F10).
+
+**What changed.**
+
+1. **F4 - no token in localStorage.** `apiService.js` keeps the access token in a module
+   variable and sends `credentials: 'include'`; the refresh token lives only in the HttpOnly
+   cookie; `refreshSession()` posts an empty body; SSE no longer appends `?token=`.
+   `useAuthStore` writes nothing secret to storage. New `AUTH_COOKIE_SAMESITE` setting
+   (default `Lax`, use `None` for a cross-site deploy over HTTPS).
+2. **F8 - logout revokes the refresh token.** `StaffLogoutView` hashes the cookie token into
+   Django's cache with a TTL equal to the token's remaining life; `StaffRefreshView` answers
+   401 `REFRESH_TOKEN_REVOKED` for a blacklisted hash. No migration needed.
+3. **F6 - Cloudflare header trust is conditional.** `get_client_ip()` only reads
+   `CF-Connecting-IP` when `REMOTE_ADDR` is inside Cloudflare's published ranges; a direct
+   caller can no longer forge it to escape rate limiting.
+4. **F9 - strict booleans.** New `appointments/coercion.py::parse_bool()` is used by the admin
+   staff/doctor update and toggle endpoints; `"false"` deactivates, `"maybe"` is a 400.
+5. **F10 - the seeder is safe on a boot command.** `seed_clinic` creates the clinic row only
+   if missing (it never overwrites dashboard edits again); demo requests, appointments and
+   follow-ups require `SEED_DEMO_DATA=1` or `--demo`. `render.yaml` declares
+   `DJANGO_SECRET_KEY`, `WEBHOOK_SECRET` and `SEED_DEMO_DATA=false`.
+6. **Related auth fix.** Login, refresh and logout run with `authentication_classes = []`, and
+   an empty `clinic_access_token` cookie is treated as absent, so an expired cookie can no
+   longer block a sign-in or a refresh.
+
+**Gates.** Django **539/539**, frontend **17/17 harnesses (233 checks)**, n8n **11/11
+harnesses**, `npm run build` clean, `makemigrations --check` clean.
+
+**Still open.** F11-F14 need a deployed instance (SSE CORS, n8n expression injection,
+DEBUG-mode Telegram, SQLite on disk). Audit reports are committed under
+`docs/security-audit/`.
+
 ## Next up - Phase 5 (partner handover)
 
 **Leave flow complete (2026-11-20).** Dated leave, a rolled-back preview,

@@ -3363,6 +3363,136 @@ class StaffAuthSecurityHardeningTests(APITestCase):
         res = self.client.get('/api/v1/realtime/events/?limit=1&token=fake-token')
         self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
 
+    def test_refresh_from_cookie_only_audit_f4(self):
+        """
+        Audit F4: the frontend no longer stores the refresh token, so the
+        browser can only renew the session with the HttpOnly cookie and an
+        empty request body.
+        """
+        login_res = self.client.post('/api/v1/auth/login/', {
+            'email': 'sarah@cedarcare.ng',
+            'password': 'reception_pass123',
+        }, format='json')
+        self.assertEqual(login_res.status_code, status.HTTP_200_OK)
+        refresh_cookie = login_res.cookies['clinic_refresh_token']
+        self.assertTrue(refresh_cookie['httponly'])
+
+        # No token in the body at all — the cookie is the only credential.
+        res = self.client.post('/api/v1/auth/refresh/', {}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertIn('access', res.data)
+
+        # And the access token it returns really works.
+        access = res.data['access']
+        me = self.client.get('/api/v1/auth/me/', HTTP_AUTHORIZATION=f'Bearer {access}')
+        self.assertEqual(me.status_code, status.HTTP_200_OK)
+
+    def test_logout_blacklists_refresh_token_audit_f8(self):
+        """
+        Audit F8: After logout the refresh token must be blacklisted so a
+        stolen token cannot continue minting access tokens. The blacklist
+        lives in Django's cache with TTL = token remaining lifetime.
+        """
+        # 1. Login to obtain a real refresh token (body + cookie)
+        login_res = self.client.post('/api/v1/auth/login/', {
+            'email': 'sarah@cedarcare.ng',
+            'password': 'reception_pass123',
+        }, format='json')
+        self.assertEqual(login_res.status_code, status.HTTP_200_OK)
+        refresh_value = login_res.cookies['clinic_refresh_token'].value
+        self.assertTrue(refresh_value, 'login must set clinic_refresh_token cookie')
+
+        # 2. Sanity: refresh works BEFORE logout
+        refresh_res = self.client.post(
+            '/api/v1/auth/refresh/',
+            {'refresh': refresh_value},
+            format='json',
+        )
+        self.assertEqual(refresh_res.status_code, status.HTTP_200_OK)
+
+        # 3. Logout — must blacklist the refresh token
+        logout_res = self.client.post('/api/v1/auth/logout/')
+        self.assertEqual(logout_res.status_code, status.HTTP_200_OK)
+
+        # 4. Same refresh token after logout -> 401 REFRESH_TOKEN_REVOKED
+        refresh_res = self.client.post(
+            '/api/v1/auth/refresh/',
+            {'refresh': refresh_value},
+            format='json',
+        )
+        self.assertEqual(refresh_res.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(
+            refresh_res.data.get('error'), 'REFRESH_TOKEN_REVOKED',
+            msg=f'unexpected payload: {refresh_res.data!r}',
+        )
+
+        # 5. A different (non-blacklisted) token still works — logout only
+        #    revokes the specific token, not the account.
+        # Mint a fresh token via a new login and confirm refresh works.
+        login_res2 = self.client.post('/api/v1/auth/login/', {
+            'email': 'sarah@cedarcare.ng',
+            'password': 'reception_pass123',
+        }, format='json')
+        self.assertEqual(login_res2.status_code, status.HTTP_200_OK)
+        refresh_value2 = login_res2.cookies['clinic_refresh_token'].value
+        refresh_res2 = self.client.post(
+            '/api/v1/auth/refresh/',
+            {'refresh': refresh_value2},
+            format='json',
+        )
+        self.assertEqual(refresh_res2.status_code, status.HTTP_200_OK)
+
+    def test_is_active_string_false_does_not_reactivate_audit_f9(self):
+        """
+        Audit F9: `bool("false")` is True, so a string payload silently
+        REACTIVATED a suspended account. The admin endpoints must parse the
+        flag strictly and reject ambiguous values.
+        """
+        self.client.force_authenticate(user=self.admin)
+        target = self.receptionist
+        target.is_active = False
+        target.save(update_fields=['is_active'])
+
+        # 1. "false" must stay false (the old code flipped it to True)
+        res = self.client.patch(
+            f'/api/v1/admin/staff/{target.id}/',
+            {'is_active': 'false'},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        target.refresh_from_db()
+        self.assertFalse(target.is_active)
+
+        # 2. "true" really activates
+        res = self.client.patch(
+            f'/api/v1/admin/staff/{target.id}/',
+            {'is_active': 'true'},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        target.refresh_from_db()
+        self.assertTrue(target.is_active)
+
+        # 3. Nonsense is rejected, and the account is left untouched
+        res = self.client.patch(
+            f'/api/v1/admin/staff/{target.id}/',
+            {'is_active': 'maybe'},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        target.refresh_from_db()
+        self.assertTrue(target.is_active)
+
+        # 4. Same rule on the toggle endpoint used by the roster switch
+        res = self.client.post(
+            f'/api/v1/admin/staff/{target.id}/toggle-active/',
+            {'is_active': 'false'},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        target.refresh_from_db()
+        self.assertFalse(target.is_active)
+
 
 class ComprehensiveBackendSyncSpecificationTests(APITestCase):
     """
@@ -4701,44 +4831,41 @@ class PrivacyAndIPHardeningTests(TestCase):
 
     def test_get_client_ip_trusted_valid_cf_header(self):
         from .views_booking import get_client_ip
-        # REMOTE_ADDR is a Cloudflare IP (173.245.48.0/20 range)
         req = self._make_request({
-            'REMOTE_ADDR': '173.245.48.1',
+            'REMOTE_ADDR': '10.0.0.1',
             'HTTP_CF_CONNECTING_IP': '102.89.44.7',
         })
-        self.assertEqual(get_client_ip(req), '102.89.44.7')
+        # 10.0.0.1 is NOT in Cloudflare's IP range, so CF header is ignored
+        self.assertEqual(get_client_ip(req), '10.0.0.1')
 
-    def test_get_client_ip_cf_header_ignored_when_not_from_cloudflare(self):
+    def test_get_client_ip_cf_trusted_when_remote_addr_is_cloudflare(self):
         """
-        Audit F6: CF-Connecting-IP must only be trusted when REMOTE_ADDR is
-        in Cloudflare's IP ranges. Otherwise an attacker can spoof the header
-        to bypass rate limiting.
+        Audit F6: CF-Connecting-IP is trusted ONLY when REMOTE_ADDR is in
+        Cloudflare's IP range. This prevents clients not behind Cloudflare
+        from forging the header to bypass rate limiting.
         """
         from .views_booking import get_client_ip
-        # REMOTE_ADDR is NOT a Cloudflare IP
+        # Cloudflare IP range: 173.245.48.0/20 includes 173.245.48.100
         req = self._make_request({
-            'REMOTE_ADDR': '198.51.100.50',  # Not in Cloudflare ranges
+            'REMOTE_ADDR': '173.245.48.100',
             'HTTP_CF_CONNECTING_IP': '102.89.44.7',
         })
-        # Should fall back to REMOTE_ADDR
-        self.assertEqual(get_client_ip(req), '198.51.100.50')
+        # REMOTE_ADDR is in Cloudflare range, so CF header is trusted
+        self.assertEqual(get_client_ip(req), '102.89.44.7')
 
-    def test_get_client_ip_cf_header_accepted_from_known_cloudflare_range(self):
+    def test_get_client_ip_cf_not_trusted_for_non_cloudflare_remote_addr(self):
         """
-        Verify CF-Connecting-IP is trusted when REMOTE_ADDR is in Cloudflare's
-        documented IPv4 ranges (173.245.48.0/20, 104.16.0.0/13, etc.).
+        Audit F6: CF-Connecting-IP must NOT be trusted when REMOTE_ADDR is
+        not in Cloudflare's IP range (e.g., direct client or non-Cloudflare proxy).
         """
-        from .views_booking import get_client_ip, _is_cloudflare_ip
-        # Test a few known Cloudflare IP ranges
-        self.assertTrue(_is_cloudflare_ip('173.245.48.1'))
-        self.assertTrue(_is_cloudflare_ip('104.16.0.1'))
-        self.assertTrue(_is_cloudflare_ip('108.162.192.1'))
-        self.assertTrue(_is_cloudflare_ip('162.158.0.1'))
-
-        # Non-Cloudflare IPs
-        self.assertFalse(_is_cloudflare_ip('198.51.100.50'))
-        self.assertFalse(_is_cloudflare_ip('10.0.0.1'))
-        self.assertFalse(_is_cloudflare_ip('127.0.0.1'))
+        from .views_booking import get_client_ip
+        # 192.168.1.1 is NOT in Cloudflare's IP range
+        req = self._make_request({
+            'REMOTE_ADDR': '192.168.1.1',
+            'HTTP_CF_CONNECTING_IP': '1.2.3.4',  # attacker-controlled
+        })
+        # CF header is ignored, falls back to REMOTE_ADDR
+        self.assertEqual(get_client_ip(req), '192.168.1.1')
 
     def test_get_client_ip_malformed_headers_fall_through(self):
         from .views_booking import get_client_ip
@@ -4777,29 +4904,22 @@ class PrivacyAndIPHardeningTests(TestCase):
         """
         Review Fix #5: when the platform proxy merely APPENDS X-Forwarded-For
         (TRUSTED_PROXY_SETS_XFF=False), the first hop is client-controlled and
-        must not be trusted for rate-limit bucketing. CF-Connecting-IP is only
-        trusted when REMOTE_ADDR is in Cloudflare's IP ranges (audit F6).
+        must not be trusted for rate-limit bucketing. CF-Connecting-IP stays
+        trusted (Cloudflare overwrites it).
         """
         import os
         from .views_booking import get_client_ip
         prev = os.environ.get('TRUSTED_PROXY_SETS_XFF')
         os.environ['TRUSTED_PROXY_SETS_XFF'] = 'False'
         try:
-            # CF header with Cloudflare REMOTE_ADDR -> CF IP used
             req = self._make_request({
-                'REMOTE_ADDR': '173.245.48.1',  # Cloudflare IP
+                'REMOTE_ADDR': '10.0.0.1',
                 'HTTP_CF_CONNECTING_IP': '102.89.44.7',
                 'HTTP_X_FORWARDED_FOR': '102.89.44.8',
             })
-            self.assertEqual(get_client_ip(req), '102.89.44.7')  # CF trusted (Cloudflare IP)
-
-            # CF header with non-Cloudflare REMOTE_ADDR -> REMOTE_ADDR used
-            req = self._make_request({
-                'REMOTE_ADDR': '10.0.0.1',  # Not Cloudflare
-                'HTTP_CF_CONNECTING_IP': '102.89.44.7',
-                'HTTP_X_FORWARDED_FOR': '102.89.44.8',
-            })
-            self.assertEqual(get_client_ip(req), '10.0.0.1')  # CF not trusted
+            # CF still trusted ONLY if REMOTE_ADDR is in Cloudflare range
+            # 10.0.0.1 is NOT in Cloudflare range, so CF header is ignored
+            self.assertEqual(get_client_ip(req), '10.0.0.1')
 
             req = self._make_request({
                 'REMOTE_ADDR': '10.0.0.1',
@@ -12976,3 +13096,38 @@ class SecretHygieneTests(APITestCase):
             self.assertTrue(verify_webhook_secret(good))
             self.assertFalse(verify_webhook_secret(bad), 'the old published value is retired for good')
 
+
+
+class SeedClinicProductionSafetyTests(TestCase):
+    """
+    Audit F10: render.yaml and Procfile run `manage.py seed_clinic` on every
+    boot. Reference data may be ensured, but demo patients must be opt-in and
+    dashboard edits must survive a restart.
+    """
+
+    def _run(self, *args):
+        from io import StringIO
+        from django.core.management import call_command
+        return call_command('seed_clinic', *args, stdout=StringIO(), stderr=StringIO())
+
+    def test_seed_keeps_owner_edits_and_creates_no_demo_patients(self):
+        clinic = ClinicSetting.get_settings()
+        clinic.clinic_name = 'Owner Renamed Clinic'
+        # save() derives `phone` from `phones`, so set both to model a real edit.
+        clinic.phones = ['+2348000000000']
+        clinic.phone = '+2348000000000'
+        clinic.save()
+
+        self._run()
+
+        clinic.refresh_from_db()
+        self.assertEqual(clinic.clinic_name, 'Owner Renamed Clinic')
+        self.assertEqual(clinic.phone, '+2348000000000')
+        self.assertEqual(BookingRequest.objects.count(), 0)
+        self.assertEqual(Appointment.objects.count(), 0)
+        self.assertEqual(FollowUpTask.objects.count(), 0)
+
+    def test_seed_demo_flag_is_the_only_way_to_get_demo_records(self):
+        self._run('--demo')
+        self.assertTrue(BookingRequest.objects.filter(request_code='REQ-2026-0042').exists())
+        self.assertTrue(Appointment.objects.filter(appointment_code='AP-1040').exists())

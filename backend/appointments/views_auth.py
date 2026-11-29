@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import uuid
 from django.utils import timezone
 from django.core.cache import cache
@@ -8,6 +9,7 @@ from rest_framework import status, views, response
 from rest_framework.permissions import AllowAny
 from .models import StaffUser, AuditLog, Doctor, Service, DoctorService
 from .authentication import StaffRefreshToken
+from .coercion import parse_bool
 from .permissions import IsStaffAuthenticated, IsClinicAdmin
 from .serializers import (
     StaffUserSerializer,
@@ -32,6 +34,9 @@ class StaffLoginView(views.APIView):
     Sets HttpOnly SameSite=Lax cookies for the React web dashboard.
     """
     permission_classes = [AllowAny]
+    # Credential endpoint: a stale or expired access cookie must never block a
+    # fresh sign-in. Authentication is the job of the serializer below.
+    authentication_classes = []
 
     def post(self, request):
         serializer = StaffLoginSerializer(data=request.data)
@@ -131,7 +136,7 @@ class StaffLoginView(views.APIView):
             value=access_token,
             max_age=3600,  # 60 minutes
             httponly=True,
-            samesite='Lax',
+            samesite=settings.AUTH_COOKIE_SAMESITE,
             secure=not settings.DEBUG,  # True in prod HTTPS
         )
         res.set_cookie(
@@ -139,7 +144,7 @@ class StaffLoginView(views.APIView):
             value=refresh_token,
             max_age=30 * 24 * 3600,  # 30 days
             httponly=True,
-            samesite='Lax',
+            samesite=settings.AUTH_COOKIE_SAMESITE,
             secure=not settings.DEBUG,
         )
 
@@ -196,6 +201,10 @@ class StaffRefreshView(views.APIView):
     """
 
     permission_classes = [AllowAny]
+    # The whole point of this endpoint is that the access token is expired or
+    # gone. Cookie authentication must not run, or a stale access cookie would
+    # reject the request before the refresh token is ever read.
+    authentication_classes = []
 
     def post(self, request):
         refresh_value = (request.data.get('refresh') or '').strip()
@@ -214,6 +223,18 @@ class StaffRefreshView(views.APIView):
             return response.Response(
                 {'error': 'INVALID_REFRESH_TOKEN',
                  'detail': 'This session cannot be renewed. Please sign in again.'},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        # Audit F8: refuse blacklisted tokens (logged-out sessions).
+        # The logout view hashes the refresh token and stores the hash in the
+        # cache with TTL = token remaining lifetime, so a stolen token cannot
+        # continue to mint new access tokens after the user signs out.
+        refresh_hash = hashlib.sha256(refresh_value.encode('utf-8')).hexdigest()
+        if cache.get(f'refresh_blacklist:{refresh_hash}'):
+            return response.Response(
+                {'error': 'REFRESH_TOKEN_REVOKED',
+                 'detail': 'This session has been signed out. Please sign in again.'},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
@@ -244,7 +265,7 @@ class StaffRefreshView(views.APIView):
             value=access_token,
             max_age=3600,
             httponly=True,
-            samesite='Lax',
+            samesite=settings.AUTH_COOKIE_SAMESITE,
             secure=not settings.DEBUG,
         )
         return res
@@ -252,14 +273,39 @@ class StaffRefreshView(views.APIView):
 
 class StaffLogoutView(views.APIView):
     """
-    Clears authentication cookies and invalidates session.
+    Clears authentication cookies and blacklists the refresh token so a
+    stolen token cannot continue to mint new access tokens after logout.
+
+    The blacklist uses Django's cache (in-memory in dev, Redis in production)
+    with a TTL equal to the token's remaining lifetime — no database change
+    required.
     """
     permission_classes = [AllowAny]
+    # Logout must always succeed, even with an expired access cookie.
+    authentication_classes = []
 
     def post(self, request):
+        # Read the refresh token BEFORE deleting the cookie so we can blacklist it.
+        refresh_value = request.COOKIES.get('clinic_refresh_token', '')
+        if refresh_value:
+            try:
+                token = StaffRefreshToken(refresh_value)
+                # Hash the raw token so the blacklist key is non-reversible
+                token_hash = hashlib.sha256(refresh_value.encode('utf-8')).hexdigest()
+                cache_key = f'refresh_blacklist:{token_hash}'
+                # TTL = seconds until the token would have naturally expired.
+                # exp is a unix timestamp; subtract now and clamp to a sane range.
+                exp = int(token.get('exp', 0))
+                ttl = max(0, exp - int(timezone.now().timestamp()))
+                if ttl > 0:
+                    cache.set(cache_key, True, timeout=ttl)
+            except Exception:
+                # Token is malformed — nothing to blacklist, just clear cookies.
+                pass
+
         res = response.Response({'detail': 'Successfully logged out.'}, status=status.HTTP_200_OK)
-        res.delete_cookie('clinic_access_token', samesite='Lax')
-        res.delete_cookie('clinic_refresh_token', samesite='Lax')
+        res.delete_cookie('clinic_access_token', samesite=settings.AUTH_COOKIE_SAMESITE)
+        res.delete_cookie('clinic_refresh_token', samesite=settings.AUTH_COOKIE_SAMESITE)
         return res
 
 
@@ -501,7 +547,7 @@ class AdminStaffDetailView(views.APIView):
                     )
                 staff.role = role
             if 'is_active' in request.data:
-                staff.is_active = bool(request.data['is_active'])
+                staff.is_active = parse_bool(request.data['is_active'], 'is_active')
             elif 'status' in request.data:
                 staff.is_active = (request.data['status'] != 'deactivated')
 
@@ -525,7 +571,7 @@ class AdminStaffDetailView(views.APIView):
             if 'specialty' in request.data:
                 doctor.specialty = request.data['specialty']
             if 'is_active' in request.data:
-                doctor.is_active = bool(request.data['is_active'])
+                doctor.is_active = parse_bool(request.data['is_active'], 'is_active')
 
             doctor.save()
 
@@ -672,7 +718,7 @@ class AdminStaffToggleActiveView(views.APIView):
 
         # Toggle or set explicit is_active
         if 'is_active' in request.data:
-            target.is_active = bool(request.data['is_active'])
+            target.is_active = parse_bool(request.data['is_active'], 'is_active')
         else:
             target.is_active = not target.is_active
 

@@ -1,0 +1,38 @@
+{
+  "run_id": "booking-system-run-2",
+  "repo": "booking-system",
+  "target": "C:/Users/User/.gemini/antigravity/scratch/booking-system",
+  "source_ref": "partner-readiness/phase-1-2 @ e662b60 (worktree clean except 8 untracked .tmp_n8n*.py scratch files)",
+  "profile": "focused-revalidation",
+  "scope_paths": ["backend/", "frontend/src", "n8n/"],
+  "execution_policy": "sandboxed-source-and-local-only",
+  "companion_files": ["ATTACK-CLASSES.md", "WEB-PROTOCOL-AND-AUTH.md", "CLIENT-SIDE.md", "PROTOCOLS-RPC-AND-MESSAGING.md"],
+  "prior_runs": ["C:/Users/User/security-audit-skill/booking-system/run-1"],
+  "shared_file_owners": {
+    "run-metadata.json": "parent",
+    "REPORT.md": "parent",
+    "FINDINGS-DETAIL.md": "parent"
+  },
+  "run_status": "complete",
+  "prior_run_summary": {
+    "run_1_status": "incomplete",
+    "reason": "delegated_agents_unavailable: platform refused sub-agent launches. Parent-only source analysis.",
+    "findings_count": 16,
+    "confirmed": 11,
+    "needs_validation": 5
+  },
+  "changes_since_prior": [
+    "T-788: Secrets batch (F2, F3 fixed in code)",
+    "T-789: n8n intake auth + PROVIDER_MOCK explicit + simulated status (F0, F1 fixed)",
+    "T-790: attention_open logic, phone validation, calendar overflow, timeline labels"
+  ],
+  "findings_summary": {
+    "fixed": 11,
+    "open": 0,
+    "needs_validation": 4,
+    "rejected": 1,
+    "new": 0
+  },
+  "highest_priority": "F4: JWT in localStorage (medium, requires frontend refactor)",
+  "coverage_statement": "Re-validated all 16 findings from run-1 against current source. No new hunting waves (platform budget constraint). Focus on T-788/T-789/T-790 regression check and highest-severity open findings."
+}

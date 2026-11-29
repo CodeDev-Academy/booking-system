@@ -186,6 +186,14 @@ SIMPLE_JWT = {
     'AUTH_HEADER_TYPES': ('Bearer',),
 }
 
+# Audit F4 — session cookies are HttpOnly and hold the only copy of the
+# refresh token the browser keeps. SameSite=Lax is right when the dashboard and
+# the API share a site (localhost ports count as one site, and so do
+# app.clinic.com + api.clinic.com). A cross-site deployment (e.g. a vercel.app
+# dashboard calling a railway.app API) needs AUTH_COOKIE_SAMESITE=None, which
+# browsers honour only over HTTPS with Secure cookies — never in DEBUG.
+AUTH_COOKIE_SAMESITE = os.environ.get('AUTH_COOKIE_SAMESITE', 'Lax')
+
 # Cross-Origin Resource Sharing (CORS) for React Frontend
 cors_env = os.environ.get('CORS_ALLOWED_ORIGINS', '')
 if cors_env:

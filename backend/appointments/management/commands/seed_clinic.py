@@ -28,6 +28,20 @@ class Command(BaseCommand):
     # operator explicitly asks for the shared demo credentials.
     DEMO_CREDENTIALS_ENV = 'SEED_DEMO_PASSWORDS'
 
+    # Audit F10: a deploy start command runs this command on every boot. Demo
+    # patients, appointments and follow-up tasks must therefore be opt-in, or a
+    # production database fills up with fake records (and real patients share
+    # the calendar with "Amina Yusuf"). Reference data (clinic row, staff,
+    # doctors, services) is always safe to ensure.
+    DEMO_DATA_ENV = 'SEED_DEMO_DATA'
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            '--demo',
+            action='store_true',
+            help='Also seed demo booking requests, appointments and follow-up tasks.',
+        )
+
     @staticmethod
     def _demo_credentials():
         return os.environ.get(Command.DEMO_CREDENTIALS_ENV, '') == '1'
@@ -43,6 +57,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         demo_credentials = self._demo_credentials()
+        demo_data = bool(options.get('demo')) or os.environ.get(self.DEMO_DATA_ENV, '') == '1'
         self.stdout.write(self.style.NOTICE('Seeding Cedarcare Specialist Clinic database...'))
 
         # 1. Clinic Settings
@@ -58,7 +73,7 @@ class Command(BaseCommand):
         }
         if bot_token:
             custom_config['telegram_bot_token'] = bot_token
-        clinic, created = ClinicSetting.objects.update_or_create(
+        clinic, created = ClinicSetting.objects.get_or_create(
             id=uuid.UUID('00000000-0000-0000-0000-000000000001'),
             defaults={
                 'clinic_name': 'Cedarcare Specialist Clinic',
@@ -83,6 +98,17 @@ class Command(BaseCommand):
                 'custom_config': custom_config,
             }
         )
+        if not created:
+            # Audit F10: a restart must never undo dashboard edits. Only fill in
+            # a bot token the clinic has not configured yet.
+            existing_config = dict(clinic.custom_config or {})
+            if bot_token and not existing_config.get('telegram_bot_token'):
+                existing_config['telegram_bot_token'] = bot_token
+                clinic.custom_config = existing_config
+                clinic.save(update_fields=['custom_config'])
+            self.stdout.write(self.style.NOTICE(
+                '[KEEP] Clinic settings already exist - dashboard edits preserved.'
+            ))
         self.stdout.write(self.style.SUCCESS(f"[OK] Clinic Setting: {clinic.clinic_name}"))
         if not bot_token:
             self.stdout.write(self.style.NOTICE(
@@ -276,6 +302,19 @@ class Command(BaseCommand):
         )
 
         # 7. Inbound Booking Requests
+        # Audit F10: everything below is DEMO CONTENT — fake patients on the
+        # real calendar. It only runs when explicitly requested, so a production
+        # start command can never inject it.
+        if not demo_data:
+            self.stdout.write(self.style.NOTICE(
+                '[SKIP] Demo requests, appointments and follow-up tasks are opt-in: '
+                f'set {self.DEMO_DATA_ENV}=1 or run `seed_clinic --demo`.'
+            ))
+            self.stdout.write(self.style.SUCCESS(
+                '[SUCCESS] Reference data seeding COMPLETE (no demo records created)!'
+            ))
+            return
+
         req1, _ = BookingRequest.objects.update_or_create(
             request_code='REQ-2026-0042',
             defaults={

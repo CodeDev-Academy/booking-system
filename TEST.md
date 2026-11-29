@@ -857,6 +857,45 @@ execution log). Production staging (Railway/Vercel) is not deployed yet.
 
 ---
 
+### Suite L: Security Audit Remediation (T-791)
+
+- [x] `T-791a` **F4 - no token in `localStorage`.** The access token now lives in a module
+  variable in `frontend/src/services/apiService.js`; the refresh token lives only in the
+  HttpOnly `clinic_refresh_token` cookie. Every request sends `credentials: 'include'`,
+  `refreshSession()` posts an empty body and lets the server read the cookie, and the SSE
+  stream no longer appends `?token=`. `useAuthStore` no longer writes or removes tokens.
+  `AUTH_COOKIE_SAMESITE` (default `Lax`) allows a cross-site deploy to use `None` over HTTPS.
+  Django test `test_refresh_from_cookie_only_audit_f4`; frontend checks A1/A2/B5-B8 in
+  `frontend/tests/test_session_flow.js`.
+- [x] `T-791b` **F8 - logout revokes the refresh token.** `StaffLogoutView` stores
+  `sha256(refresh)` in Django's cache with TTL = remaining token life; `StaffRefreshView`
+  answers 401 `REFRESH_TOKEN_REVOKED`. Test `test_logout_blacklists_refresh_token_audit_f8`
+  proves the same token is refused after logout and a fresh login still works.
+- [x] `T-791c` **F6 - `CF-Connecting-IP` only from Cloudflare.** `get_client_ip()` checks
+  `REMOTE_ADDR` against Cloudflare's published IPv4/IPv6 ranges before trusting the header.
+  Tests: trusted from a Cloudflare address, ignored from `192.168.1.1`, ignored when the XFF
+  toggle is off.
+- [x] `T-791d` **F9 - strict boolean parsing.** `appointments/coercion.py::parse_bool()`
+  accepts real booleans, 0/1 and true/false strings; everything else is a 400. Test
+  `test_is_active_string_false_does_not_reactivate_audit_f9` covers detail update, toggle
+  endpoint, and the "maybe" rejection.
+- [x] `T-791e` **F10 - seeder cannot pollute production.** `seed_clinic` uses `get_or_create`
+  for the clinic row (dashboard edits survive a restart) and only writes demo requests,
+  appointments and follow-ups when `SEED_DEMO_DATA=1` or `--demo` is passed. Tests in
+  `SeedClinicProductionSafetyTests` prove owner edits survive and no demo rows appear without
+  the flag.
+- [x] `T-791f` **Auth endpoints cannot be blocked by a stale cookie.** Login/refresh/logout set
+  `authentication_classes = []`, and an empty `clinic_access_token` cookie is treated as
+  absent in `CookieJWTAuthentication`.
+- [x] `T-791g` **F5 - query-string auth narrowed.** `SSEAuthentication` (query `token`/`ticket`)
+  is used only by `EventStreamView`; every other endpoint uses `CookieJWTAuthentication`.
+  Test `test_query_param_token_rejected_on_non_sse_endpoints`.
+
+Gates: Django **539/539 OK**, frontend **17 harnesses / 233 checks**, n8n **11/11**,
+`npm run build` clean, `makemigrations --check` clean.
+
+---
+
 ## 3. Test Execution Log
 
 | Date | Run By | Suite / Test ID | Result | Notes / Logs |

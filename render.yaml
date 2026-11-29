@@ -9,6 +9,9 @@ services:
     # in-memory SSE bus and LocMemCache are per-process) with a thread pool
     # for concurrent dashboard streams, and no request timeout so long-lived
     # EventSource connections are never killed. Render requires binding $PORT.
+    # Audit F10: seed_clinic only ensures reference data (clinic row, staff,
+    # doctors, services) and never overwrites dashboard edits. Demo patients
+    # require SEED_DEMO_DATA=1, so a production boot cannot inject them.
     startCommand: bash -c "python manage.py migrate && python manage.py seed_clinic && gunicorn core.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 0"
     envVars:
       - key: PYTHON_VERSION
@@ -17,6 +20,15 @@ services:
         value: "False"
       - key: DJANGO_ALLOWED_HOSTS
         value: ".onrender.com,localhost,127.0.0.1"
+      # Audit F3/F4 owner action: both secrets must be provided in the Render
+      # dashboard (sync:false = prompt on first deploy, never stored in git).
+      - key: DJANGO_SECRET_KEY
+        sync: false
+      - key: WEBHOOK_SECRET
+        sync: false
+      # Keep demo patients out of production unless the owner asks for them.
+      - key: SEED_DEMO_DATA
+        value: "false"
       - key: DATABASE_URL
         sync: false
       - key: TELEGRAM_BOT_TOKEN

@@ -36,8 +36,14 @@ class CookieJWTAuthentication(JWTAuthentication):
 
         if header is not None:
             raw_token = self.get_raw_token(header)
-        elif 'clinic_access_token' in request.COOKIES:
-            raw_token = request.COOKIES.get('clinic_access_token')
+        else:
+            cookie_value = request.COOKIES.get('clinic_access_token')
+            # An empty cookie (what delete_cookie leaves behind) means
+            # "signed out", not "malformed token" — treat it as absent so
+            # public endpoints such as /auth/login/ and /auth/refresh/ keep
+            # working after logout or access-token expiry.
+            if cookie_value:
+                raw_token = cookie_value
 
         if raw_token is None:
             return None

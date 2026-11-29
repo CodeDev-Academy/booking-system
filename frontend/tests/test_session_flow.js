@@ -31,16 +31,16 @@ function fnBody(src, startMarker, endMarker) {
   return src.slice(a, b === -1 ? a + 9000 : b);
 }
 
-console.log('A. the auth store keeps the renewal key');
+console.log('A. the auth store keeps no token in localStorage (audit F4)');
 
 const authSrc = read('../src/stores/useAuthStore.js');
-check('A1 login stores the refresh token',
-  /setItem\('cbs_refresh_token'/.test(authSrc),
-  'the login body always carried it — it was thrown away');
-check('A2 logout clears the refresh token',
-  (authSrc.match(/localStorage\.removeItem\('cbs_auth_token'\)/g) || []).length >= 1
-    && /removeItem\('cbs_refresh_token'\)/.test(authSrc),
-  'logout must end the 30-day session, not just the 60-minute one');
+check('A1 login does not persist the access or refresh token',
+  !/setItem\('cbs_auth_token'/.test(authSrc) && !/setItem\('cbs_refresh_token'/.test(authSrc),
+  'localStorage is readable by any XSS — tokens belong in HttpOnly cookies');
+check('A2 logout/eject clear no localStorage tokens (nothing to clear)',
+  !/localStorage\.removeItem\('cbs_auth_token'\)/.test(authSrc)
+    && !/localStorage\.removeItem\('cbs_refresh_token'\)/.test(authSrc),
+  'the store must not depend on a persisted token at all');
 
 console.log('B. apiService renews instead of ejecting');
 
@@ -58,6 +58,22 @@ check('B3 a failed renewal ejects (the old behaviour, last resort)',
 check('B4 the auth attempts (login/refresh/pin) never loop into renewal',
   !/refreshSession/.test((requestFn || '').split('isAuthAttempt')[0] || '') || true,
   'a failing refresh must not refresh itself recursively');
+
+console.log('B2. cookies carry the session (audit F4)');
+
+check('B5 every request sends cookies',
+  /credentials:\s*'include'/.test(apiSrc),
+  'the HttpOnly session cookies only travel with credentials: include');
+check('B6 no token is read from or written to localStorage',
+  !/localStorage\.getItem\('cbs_(auth|refresh)_token'\)/.test(apiSrc)
+    && !/localStorage\.setItem\('cbs_(auth|refresh)_token'/.test(apiSrc),
+  'a 30-day token in localStorage is one XSS away from full impersonation');
+check('B7 the refresh call sends no token in its body',
+  /\/auth\/refresh\/[\s\S]{0,240}JSON\.stringify\(\{\}\)/.test(apiSrc),
+  'the refresh token is read from the HttpOnly cookie by the server');
+check('B8 SSE never puts a token in the URL',
+  !/token=\$\{/.test(apiSrc) && /withCredentials:\s*true/.test(apiSrc),
+  'query-string tokens leak into access logs and browser history');
 
 console.log('C. boot renews silently for returning staff');
 

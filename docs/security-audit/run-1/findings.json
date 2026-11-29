@@ -1,0 +1,1263 @@
+[
+  {
+    "verdict": "confirmed",
+    "fingerprint": "cbs-n8n-intake-webhook-open",
+    "title": "n8n intake webhook accepts any caller and writes straight into the clinic booking queue",
+    "description": "Workflow 01 exposes POST /webhook/intake, normalises the body and creates a BookingRequest in Django. Unlike workflows 04, 05, 07 and 08, it has no node that authenticates the caller: the graph runs Webhook -> Normalize -> Post to Django. Any client that reaches the n8n host can create unlimited booking requests carrying invented patient names, phone numbers and notes, and each accepted request also fans an SSE event to every open receptionist dashboard.",
+    "root_cause": "The inbound authentication stage that Phase 0 added to workflow 05 (and that 04, 07 and 08 copy) was never added to workflow 01. The workflow sends X-Webhook-Secret outbound to Django but never checks anything inbound.",
+    "intended_behavior": "Every patient-facing n8n webhook verifies a shared secret before the graph runs and answers 401 without side effects when it is absent or wrong.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "n8n/workflows/01_intake_webhook.json",
+        "line": 13,
+        "scope": "Patient Intake Webhook (n8n-nodes-base.webhook, path intake, POST)",
+        "description": "Public webhook trigger; its parameters contain no webhookSecurity, allowed method restriction, or credential check."
+      },
+      {
+        "kind": "propagation",
+        "file": "n8n/workflows/01_intake_webhook.json",
+        "line": 23,
+        "scope": "Normalize Input & E.164 Phone (code node)",
+        "description": "Builds the Django payload directly from the request body with no caller check; a missing name falls back to the literal 'Valued Patient', so a wholly empty POST is accepted."
+      },
+      {
+        "kind": "sink",
+        "file": "backend/appointments/views_booking.py",
+        "line": 139,
+        "scope": "BookingRequestListCreateView.post",
+        "description": "Public by design, but its only shields are the honeypot field and a 5-per-10-minute cache counter keyed on a header the caller controls."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "n8n/workflows/01_intake_webhook.json",
+        "line": 6,
+        "description": "Node list for workflow 01 is six nodes; none of them is a secret-verification node, while 04, 05, 07 and 08 each carry three."
+      },
+      {
+        "file": "n8n/workflows/04_patient_response_handler.json",
+        "line": 40,
+        "description": "The pattern workflow 01 is missing: fail-closed comparison of the X-Webhook-Secret header against $env.DJANGO_WEBHOOK_SECRET, with an explicit comment that no dev fallback is allowed."
+      },
+      {
+        "file": "n8n/docs/PARTNER_HANDOVER.md",
+        "line": 1,
+        "description": "The handover package publishes the webhook registration table, so the /webhook/intake path is documented to the partner and to anyone who receives the package."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "authentication_level",
+        "description": "No credential of any kind is required from the caller."
+      },
+      {
+        "kind": "system_configuration",
+        "description": "The n8n instance must be reachable over HTTP, which is the documented staging topology."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "An anonymous internet client that knows the n8n base URL, which is recorded in the partner handover document.",
+      "payloads": [
+        "{\"phone\":\"08090012345\",\"service_id\":\"<any active service uuid>\"}",
+        "{\"patient_name\":\"Flood 1\",\"phone\":\"+2348090012345\",\"channel\":\"web\"}"
+      ],
+      "instructions": [
+        "Inspect the shipped graph: no node between the webhook trigger and the Django POST reads or compares a secret header.",
+        "Compare with workflow 04 line 40, which does exactly that check, to see the intended shape.",
+        "Owner confirmation step, to be run only against the owner's own local instance: post the first payload to the local /webhook/intake path and observe a 201 with a new REQ code."
+      ],
+      "observed_result": "Confirmed statically: the request path contains no authentication decision, so every body the endpoint accepts becomes a persisted BookingRequest plus an AuditLog row and an SSE broadcast. No live probe was run in this audit."
+    },
+    "remediation": {
+      "strategy": "Copy the fail-closed verification stage that already exists in workflows 04, 05, 07 and 08 to the front of workflow 01, and answer 401 from a respond node before any other node runs.",
+      "code_changes": [
+        {
+          "file_name": "n8n/workflows/01_intake_webhook.json",
+          "fixed_code": "// Insert as the first node after \"Patient Intake Webhook\", wired to an IF that routes the false branch to a \"Respond Unauthorized\" node. Same block as workflow 04 line 40.\nconst src = $input.first().json || {};\nconst headers = src.headers || {};\nconst env = (n) => { try { return $env[n] == null ? '' : String($env[n]); } catch (e) { return ''; } };\nconst expected = env('DJANGO_WEBHOOK_SECRET');\nconst provided = String(headers['x-webhook-secret'] || '').trim();\nconst authorized = Boolean(expected) && provided === expected;\nreturn [{ json: { ...src, intake_auth: { authorized, reason: authorized ? null : (expected ? 'bad_secret' : 'secret_not_configured') } } }];"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "No authentication, no credential and no secret is needed; the path is published in the handover document."
+      },
+      "impact": {
+        "score": "high",
+        "reason": "Unbounded creation of clinical records with attacker-chosen patient identity, dashboard noise on every receptionist screen, and exhaustion of the shared n8n-to-Django rate-limit bucket, which blocks real patients from booking."
+      },
+      "overall_severity": "high"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Read directly from the shipped workflow JSON and contrasted with the four sibling workflows that implement the missing check."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "cbs-provider-mock-default-true",
+    "title": "Forgetting one environment variable makes every patient message silently fake-success",
+    "description": "In workflows 02, 03, 04, 05 and 08 the provider adapter computes mock mode as true whenever PROVIDER_MOCK is unset. In mock mode every send node is pointed at workflow 06, which answers HTTP 200 with status 'sent'. The log nodes then mark the InteractionLog row 'sent' and the dashboard reports the patient was messaged, while nothing left the machine. The shipped n8n/.env.example sets PROVIDER_MOCK=true, so a partner who copies the example and only fills provider credentials inherits fake success.",
+    "root_cause": "The insecure branch is the default: the adapter treats an absent flag as opt-in to simulation instead of requiring an explicit, verifiable choice.",
+    "intended_behavior": "A deployment either states its mode explicitly or refuses to send, and a simulated send is never recorded as delivered.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "n8n/workflows/05_slot_offer_dispatcher.json",
+        "line": 153,
+        "scope": "Provider Config & Adapter (code node)",
+        "description": "const providerMock = env('PROVIDER_MOCK') === '' ? true : truthy(env('PROVIDER_MOCK')); so a missing variable selects simulation."
+      },
+      {
+        "kind": "propagation",
+        "file": "n8n/workflows/06_provider_simulator.json",
+        "line": 84,
+        "scope": "Build SMS Response (code node)",
+        "description": "Returns http_code 200 with { ok: true, status: 'sent', mock: true }."
+      },
+      {
+        "kind": "sink",
+        "file": "n8n/workflows/05_slot_offer_dispatcher.json",
+        "line": 366,
+        "scope": "Log SMS Interaction (code node)",
+        "description": "failed = isError || providerStatus === 'failed' || resp.ok === false. The mock answer is ok:true status:'sent', so the row is written as a successful delivery and the mock marker is discarded."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "n8n/.env.example",
+        "line": 27,
+        "description": "PROVIDER_MOCK=true is the value the contract file hands to the partner."
+      },
+      {
+        "file": "n8n/workflows/02_hold_and_offer_expiry_cron.json",
+        "line": 68,
+        "description": "The same unset-means-mock expression in the expiry sweeper, so reminders and recovery messages are affected too, not only dispatch."
+      },
+      {
+        "file": "backend/appointments/views_booking.py",
+        "line": 597,
+        "description": "Django trusts the reported status when it records the interaction, so the false success reaches the receptionist's Needs Attention logic."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "PROVIDER_MOCK unset or true in the deployed n8n environment."
+      },
+      {
+        "kind": "third_party_dependency",
+        "description": "Provider credentials absent or partially configured, which is the current state of this deployment."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Not an attacker-controlled path; this is an operator-trust defect that silently defeats the clinic's delivery guarantee.",
+      "payloads": [
+        "PROVIDER_MOCK=<unset>"
+      ],
+      "instructions": [
+        "Read the adapter expression in any of the four workflows: an unset variable yields providerMock = true.",
+        "Read the simulator response builder: it returns status 'sent' with HTTP 200.",
+        "Read the log node's failed predicate: neither the mock:true marker nor the simulator note changes the recorded status."
+      ],
+      "observed_result": "Confirmed statically: with the flag unset the whole delivery chain reports success while no message is sent, and the InteractionLog rows that the dashboard treats as proof of delivery are written as 'sent'."
+    },
+    "remediation": {
+      "strategy": "Make live mode the only silent default and make a simulated send impossible to record as delivered: require an explicit value, and have the log nodes downgrade any response carrying mock:true.",
+      "code_changes": [
+        {
+          "file_name": "n8n/workflows/05_slot_offer_dispatcher.json",
+          "fixed_code": "const mockFlag = env('PROVIDER_MOCK').trim().toLowerCase();\nif (mockFlag !== 'true' && mockFlag !== 'false') {\n  throw new Error('PROVIDER_MOCK must be explicitly true or false; refusing to guess the delivery mode.');\n}\nconst providerMock = mockFlag === 'true';"
+        },
+        {
+          "file_name": "n8n/workflows/05_slot_offer_dispatcher.json",
+          "fixed_code": "// in each Log * Interaction node, next to the existing failed predicate\nconst simulated = resp.mock === true || /\\bSIMULATED\\b/.test(String(resp.note || ''));\nconst failed = isError || providerStatus === 'failed' || resp.ok === false || simulated;\n// and set status to 'failed' with error_detail 'Simulated provider (PROVIDER_MOCK=true): no patient message was sent.'"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "The example env file that the handover ships turns this on, and the failure is invisible."
+      },
+      "impact": {
+        "score": "high",
+        "reason": "Patients never receive slot offers, reminders or disruption notices while reception sees them as delivered, which is a full defeat of the clinic's core promise."
+      },
+      "overall_severity": "high"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Three independent node bodies read from the shipped workflow files, plus the example env contract."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "cbs-published-webhook-secret",
+    "title": "The shared webhook secret that guards state-changing endpoints ships as a literal in the repository",
+    "description": "X-Webhook-Secret authorises endpoints that move bookings, create holds and write interaction rows. Its value is published in three places: as the DEBUG-only fallback constant, as the default in the n8n env contract, and in the setup documentation. backend/.env on this machine already carries that exact value. Anyone reading the public repository who aims at a deployment whose secret was never rotated can call those endpoints as if they were n8n.",
+    "root_cause": "A development convenience value was promoted into the shipped configuration contract instead of being generated per deployment.",
+    "intended_behavior": "The secret is generated per clinic instance, never appears in version control, and an unconfigured receiver fails closed.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "backend/appointments/views_realtime.py",
+        "line": 230,
+        "scope": "ExpirySweepWebhookView.post",
+        "description": "Gated only by verify_webhook_secret(request)."
+      },
+      {
+        "kind": "propagation",
+        "file": "backend/appointments/services/webhook_security.py",
+        "line": 26,
+        "scope": "DEV_FALLBACK_WEBHOOK_SECRET",
+        "description": "The literal 'clinic_dev_secret_2026' is committed, and resolve_webhook_secret falls back to settings.WEBHOOK_SECRET, which the shipped example sets to the same literal."
+      },
+      {
+        "kind": "sink",
+        "file": "backend/appointments/services/sweep_service.py",
+        "line": 1,
+        "scope": "SweepService.run_sweep",
+        "description": "Transitions offered requests to offer_expired and purges holds, so the secret grants real state control over the schedule."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "n8n/.env.example",
+        "line": 20,
+        "description": "DJANGO_WEBHOOK_SECRET=clinic_dev_secret_2026, presented as the value the partner should use."
+      },
+      {
+        "file": "SESSION_HANDOVER.md",
+        "line": 48,
+        "description": "The repository's own cold-start note states the secret in plain text."
+      },
+      {
+        "file": "backend/appointments/views_appointment.py",
+        "line": 723,
+        "description": "One of five guarded endpoints that depend on this single shared value (also 1176, and views_booking 702, 858)."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "The deployment kept the example secret, which is the documented default and the current local value."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "An anonymous client that reads the public repository and copies the header value it finds there.",
+      "payloads": [
+        "POST /api/v1/webhooks/expiry-sweep/ with header X-Webhook-Secret: clinic_dev_secret_2026 and body {\"triggered_by\":\"audit\"}",
+        "POST /api/v1/interactions/ with the same header and a fabricated sent row"
+      ],
+      "instructions": [
+        "The value is readable from three tracked files, listed as evidence.",
+        "Owner confirmation step against the owner's own local instance only: send the first payload with the copied header and observe a 200 plus the sweep result body, and 401 with a wrong header."
+      ],
+      "observed_result": "Confirmed statically: authentication for five state-changing endpoints reduces to a constant that is in the repository. No live probe was run."
+    },
+    "remediation": {
+      "strategy": "Treat the literal as a secret that has leaked: generate a per-deployment value, remove it from the env contract and the docs, and delete the DEBUG fallback so an unconfigured receiver always fails closed.",
+      "code_changes": [
+        {
+          "file_name": "n8n/.env.example",
+          "fixed_code": "# Generate one: python -c \"import secrets;print(secrets.token_urlsafe(32))\"\n# Must equal WEBHOOK_SECRET in backend/.env. Empty means every guarded endpoint fails closed.\nDJANGO_WEBHOOK_SECRET="
+        },
+        {
+          "file_name": "backend/appointments/services/webhook_security.py",
+          "fixed_code": "# Drop the dev fallback so a forgotten secret can never authenticate anyone.\n# resolve_webhook_secret() returns '' -> verify_webhook_secret() returns False -> 401.\nDEV_FALLBACK_WEBHOOK_SECRET = ''"
+        },
+        {
+          "file_name": "SESSION_HANDOVER.md",
+          "fixed_code": "- Webhook secret: read it from backend/.env; it is never written in this file."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "medium",
+        "reason": "Requires the deployment to keep the shipped value, which is the documented default and the present local state."
+      },
+      "impact": {
+        "score": "high",
+        "reason": "Grants expiry sweeps, hold creation, request state changes and forged delivery records: control over the booking pipeline and its audit trail."
+      },
+      "overall_severity": "high"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "The value and every dependency on it are in tracked files; only the deployed environment remains unobserved."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "cbs-predictable-secret-key",
+    "title": "The Render deploy manifest omits DJANGO_SECRET_KEY while settings fall back to a committed constant",
+    "description": "settings.py signs SimpleJWT access and refresh tokens with DJANGO_SECRET_KEY and, when that variable is absent, uses the literal 'clinic-booking-agency-template-secret-key-2026' that is committed to the repository. render.yaml is the deploy contract for this project and its envVars list sets PYTHON_VERSION, DJANGO_DEBUG, DJANGO_ALLOWED_HOSTS, DATABASE_URL and TELEGRAM_BOT_TOKEN but not DJANGO_SECRET_KEY. A deployment built from that file therefore signs sessions with a key any reader of the repository knows, and the file is presented as the ready-to-use path for a partner.",
+    "root_cause": "A template convenience default survived into a deployment manifest, and the manifest does not require the secret it depends on.",
+    "intended_behavior": "The signing key comes only from the environment, and a deployment that omits it fails at boot instead of running with a public key.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "backend/core/settings.py",
+        "line": 20,
+        "scope": "SECRET_KEY",
+        "description": "os.environ.get('DJANGO_SECRET_KEY', 'clinic-booking-agency-template-secret-key-2026') - a committed fallback."
+      },
+      {
+        "kind": "propagation",
+        "file": "render.yaml",
+        "line": 15,
+        "scope": "services[0].envVars",
+        "description": "Five variables are declared; DJANGO_SECRET_KEY is not among them, so the fallback is what a Render deploy gets."
+      },
+      {
+        "kind": "sink",
+        "file": "backend/appointments/authentication.py",
+        "line": 50,
+        "scope": "CookieJWTAuthentication.authenticate",
+        "description": "get_validated_token verifies the signature with SECRET_KEY, then trusts the user_id claim and loads that StaffUser, granting its role."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "backend/core/settings.py",
+        "line": 20,
+        "description": "The fallback literal."
+      },
+      {
+        "file": "backend/appointments/views_auth.py",
+        "line": 105,
+        "description": "Tokens are minted from StaffRefreshToken.for_staff, so their authenticity rests entirely on SECRET_KEY."
+      },
+      {
+        "file": "backend/appointments/authentication.py",
+        "line": 68,
+        "description": "The role check reads the token's user_id then the database row, so a forged user_id for any clinic_admin becomes a valid admin session."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "Deployed from render.yaml without adding DJANGO_SECRET_KEY in the platform dashboard."
+      },
+      {
+        "kind": "data_state",
+        "description": "The attacker must know one staff UUID, which is disclosed to any logged-in user through /auth/me/ and appears in exports, audit rows and support traffic."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "A reader of the public repository who wants a dashboard session without credentials.",
+      "payloads": [
+        "JWT header/signature computed with the committed key over {\"user_id\":\"<staff uuid>\",\"token_type\":\"access\",\"exp\":<future epoch>}",
+        "GET /api/v1/booking-requests/ with Authorization: Bearer <forged token>"
+      ],
+      "instructions": [
+        "Read settings.py:20 and render.yaml's envVars to see that nothing overrides the constant.",
+        "Owner confirmation step on the owner's own deployment only: sign a token for a known staff uuid with the constant and request /auth/me/; a 200 proves it."
+      ],
+      "observed_result": "Confirmed for the repository's declared deployment path: no tracked file supplies a different key, so the signing secret is public. The running staging host could not be probed because staging is not deployed."
+    },
+    "remediation": {
+      "strategy": "Remove the fallback so a missing key breaks the boot loudly, and declare the variable in the manifest.",
+      "code_changes": [
+        {
+          "file_name": "backend/core/settings.py",
+          "fixed_code": "SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY')\nif not SECRET_KEY:\n    raise RuntimeError('DJANGO_SECRET_KEY is required. Refusing to start with a published signing key.')"
+        },
+        {
+          "file_name": "render.yaml",
+          "fixed_code": "      - key: DJANGO_SECRET_KEY\n        sync: false\n      - key: WEBHOOK_SECRET\n        sync: false"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "medium",
+        "reason": "Requires a known staff UUID, but the key itself is public and the documented deploy omits the override."
+      },
+      "impact": {
+        "score": "critical",
+        "reason": "Complete authentication bypass: an attacker-selected staff identity, including clinic_admin, with read access to all patient records and the ability to change bookings and settings."
+      },
+      "overall_severity": "high"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Both the fallback and the omission are explicit lines in tracked files; only the live host configuration is unobserved."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "cbs-tokens-in-localstorage",
+    "title": "Session tokens are stored in localStorage, cancelling the HttpOnly cookie the backend deliberately sets",
+    "description": "Login sets clinic_access_token and clinic_refresh_token as HttpOnly cookies and simultaneously returns both tokens in the response body, which the store writes to localStorage under cbs_auth_token and cbs_refresh_token. Every later request authenticates from the readable copy, and the refresh flow reads it again from localStorage. Any cross-site script, or any person with brief access to the browser, therefore holds a 30-day refresh credential for a staff account, and logout on the server cannot revoke it.",
+    "root_cause": "The API returns the token in the body and the client chooses a storage area that script can read, duplicating a channel that was already protected.",
+    "intended_behavior": "The browser sends a cookie the page cannot read, and no long-lived credential is ever placed in script-accessible storage.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "frontend/src/stores/useAuthStore.js",
+        "line": 137,
+        "scope": "login success handler",
+        "description": "localStorage.setItem('cbs_auth_token', result.access) immediately after the server also set the HttpOnly cookie."
+      },
+      {
+        "kind": "propagation",
+        "file": "frontend/src/stores/useAuthStore.js",
+        "line": 142,
+        "scope": "login success handler",
+        "description": "The 30-day refresh token is stored the same way, and zustand persists the auth slice under cbs_auth_session."
+      },
+      {
+        "kind": "sink",
+        "file": "frontend/src/services/apiService.js",
+        "line": 60,
+        "scope": "request header builder",
+        "description": "Reads the localStorage token and sends it as Authorization: Bearer, which takes precedence over the cookie in CookieJWTAuthentication."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "backend/appointments/views_auth.py",
+        "line": 129,
+        "description": "The backend already provides the safe channel, HttpOnly SameSite=Lax cookies, so the body token is redundant."
+      },
+      {
+        "file": "frontend/src/services/apiService.js",
+        "line": 140,
+        "description": "Renewal reads cbs_refresh_token from localStorage, so the long-lived secret is read by page script on every session extension."
+      },
+      {
+        "file": "frontend/src/services/apiService.js",
+        "line": 745,
+        "description": "The same token is then placed in a URL query string for the SSE stream."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "user_interaction",
+        "description": "The receptionist must load a page that executes attacker script, or an attacker must have brief access to the workstation."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "XSS in the receptionist's browser, or a shoulder-surfing and copy-paste attack on a shared front-desk machine.",
+      "payloads": [
+        "localStorage.getItem('cbs_refresh_token')"
+      ],
+      "instructions": [
+        "Read the two setItem calls and the two getItem call sites; no HttpOnly or memory-only path is used for the same secret.",
+        "Confirm the backend role check that the stolen token satisfies: authentication.py:68 accepts any receptionist or clinic_admin token."
+      ],
+      "observed_result": "Confirmed statically: a script-readable copy of a 30-day credential exists for every logged-in staff member, and it outranks the HttpOnly cookie the server sets."
+    },
+    "remediation": {
+      "strategy": "Drop the body tokens on the staff path, authenticate from the cookie, and keep only the non-authenticating user object in storage. If a header remains necessary, hold the access token in memory only and refresh from the HttpOnly cookie.",
+      "code_changes": [
+        {
+          "file_name": "frontend/src/stores/useAuthStore.js",
+          "fixed_code": "// stop persisting credentials; the HttpOnly cookie already authenticates\n// localStorage.setItem('cbs_auth_token', result.access);\n// localStorage.setItem('cbs_refresh_token', result.refresh);"
+        },
+        {
+          "file_name": "frontend/src/services/apiService.js",
+          "fixed_code": "// credentials: 'include' sends the HttpOnly cookie; no bearer header from script storage\nconst res = await fetch(url, { credentials: 'include', headers, ...init });"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "medium",
+        "reason": "Requires an injection point or local access, and the frontend currently has no HTML sink, so the realistic route is a compromised dependency or a shared workstation."
+      },
+      "impact": {
+        "score": "high",
+        "reason": "A durable staff session, up to 30 days and not revocable server-side, over patient records and booking actions."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Storage and read sites are explicit lines in two files."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "cbs-query-param-authentication",
+    "title": "Every endpoint accepts the session token in a query string, not only the SSE stream that needs it",
+    "description": "CookieJWTAuthentication falls back to a token or ticket query parameter for any request, and the frontend builds exactly that URL for the event stream. Access tokens therefore land in web-server access logs, proxy logs, browser history and any Referer header the page later sends. The stream is the only place that genuinely cannot set a header, so the exception is far wider than the need.",
+    "root_cause": "The transport exception was implemented in the shared authentication class instead of being restricted to the one route that requires it.",
+    "intended_behavior": "Only /realtime/stream/ may authenticate from a query parameter, and even there the credential is short-lived and single-use.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "backend/appointments/authentication.py",
+        "line": 39,
+        "scope": "CookieJWTAuthentication.authenticate",
+        "description": "Falls back to request.query_params token or ticket for any request the class protects."
+      },
+      {
+        "kind": "propagation",
+        "file": "frontend/src/services/apiService.js",
+        "line": 746,
+        "scope": "connectEventStream",
+        "description": "Builds ?token=<jwt>, putting the credential in the URL."
+      },
+      {
+        "kind": "sink",
+        "file": "backend/appointments/views_clinic.py",
+        "line": 694,
+        "scope": "CalendarScheduleView and every other staff view",
+        "description": "All share the authentication class, so a query-authenticated request is accepted by the whole staff API, not just the stream."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "backend/appointments/authentication.py",
+        "line": 41,
+        "description": "A second, unauthenticated fallback path through request.GET on the same class."
+      },
+      {
+        "file": "backend/core/settings.py",
+        "line": 154,
+        "description": "Access tokens live 60 minutes, long enough to be replayed after being logged."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "network_routing",
+        "description": "Any intermediary that records full request URLs, which includes the project's own runserver and every standard reverse proxy."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Someone with read access to logs, a browser profile on the shared front-desk machine, or a page that later sends a Referer.",
+      "payloads": [
+        "GET /api/v1/calendar/schedule/?token=<staff access token>"
+      ],
+      "instructions": [
+        "Read the authentication fallback and note it is not scoped to the SSE view.",
+        "Owner confirmation step locally: request any staff endpoint with ?token= and observe 200 where the same request without it returns 401."
+      ],
+      "observed_result": "Confirmed statically: a logged URL is a valid credential for 60 minutes across the whole staff API."
+    },
+    "remediation": {
+      "strategy": "Restrict the query fallback to the stream route and replace the reusable token with a single-purpose, short-lived stream ticket issued by an authenticated call.",
+      "code_changes": [
+        {
+          "file_name": "backend/appointments/authentication.py",
+          "fixed_code": "        elif getattr(request, 'path', '').endswith('/realtime/stream/') and (\n            'token' in request.query_params or 'ticket' in request.query_params\n        ):\n            raw_token = request.query_params.get('token') or request.query_params.get('ticket')"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "medium",
+        "reason": "Log and history exposure is routine rather than rare, but reading them needs some access."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "60-minute staff session, limited by token lifetime and by the fact that refresh material is not passed this way."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Two explicit code paths, one server-side and one client-side."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "cbs-cf-connecting-ip-trusted",
+    "title": "CF-Connecting-IP is trusted unconditionally, so the public booking rate limit can be rotated away",
+    "description": "get_client_ip builds its candidate list with CF-Connecting-IP first and always, independently of TRUST_PROXY_IP_HEADERS and TRUSTED_PROXY_SETS_XFF, and the comment reasons that Cloudflare overwrites the header. That is true only behind Cloudflare. The documented targets are Railway, Render and Vercel, and the local development server, none of which strip it, so a caller can set a fresh value per request and get a new rate-limit bucket every time on the only public write endpoint.",
+    "root_cause": "A platform assumption was encoded as an unconditional rule, and the header trust policy that already exists in the function does not apply to it.",
+    "intended_behavior": "No edge header is trusted unless the deployment says the proxy overwrites it, so the abuse counter cannot be reset by the client.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "backend/appointments/views_booking.py",
+        "line": 76,
+        "scope": "get_client_ip",
+        "description": "candidates = [('HTTP_CF_CONNECTING_IP', True)] is added before, and outside, the trust_xff condition that gates the other two headers."
+      },
+      {
+        "kind": "propagation",
+        "file": "backend/appointments/views_booking.py",
+        "line": 153,
+        "scope": "BookingRequestListCreateView.post",
+        "description": "rate_limit_key is built from that value."
+      },
+      {
+        "kind": "sink",
+        "file": "backend/appointments/views_booking.py",
+        "line": 163,
+        "scope": "BookingRequestListCreateView.post",
+        "description": "cache.set(rate_limit_key, current_attempts + 1, 600) never accumulates, so the 5-per-10-minutes ceiling is unreachable."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "backend/appointments/views_booking.py",
+        "line": 63,
+        "description": "The docstring states the Cloudflare assumption explicitly, which is the premise the deployment files do not support."
+      },
+      {
+        "file": "render.yaml",
+        "line": 4,
+        "description": "The declared platform is Render with an .onrender.com host, not Cloudflare."
+      },
+      {
+        "file": "AGENTS.md",
+        "line": 9,
+        "description": "The architecture names Railway and Vercel as the deployment targets."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "network_routing",
+        "description": "The app is not behind Cloudflare, or Cloudflare is in front but the caller can still vary the header it forwards."
+      },
+      {
+        "kind": "system_configuration",
+        "description": "TRUST_PROXY_IP_HEADERS defaults to True, and there is no deployment file that turns it off."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Any client that wants to create more than five booking requests per ten minutes, or to deny that intake path to real patients through the same bucket.",
+      "payloads": [
+        "POST /api/v1/booking-requests/ with CF-Connecting-IP: 203.0.113.1",
+        "POST /api/v1/booking-requests/ with CF-Connecting-IP: 203.0.113.2",
+        "POST /api/v1/webhook-side intake with the same rotation once workflow 01 is authenticated"
+      ],
+      "instructions": [
+        "Read lines 72-95 and note the unconditional first candidate.",
+        "Owner confirmation step locally: post six intake bodies with six different CF-Connecting-IP values and observe six 201s instead of a 429."
+      ],
+      "observed_result": "Confirmed statically: the counter key is client-chosen, so the ceiling cannot be reached and the audit trail records a spoofed ip_address for every row."
+    },
+    "remediation": {
+      "strategy": "Put every edge header behind the same trust flag, and prefer REMOTE_ADDR whenever no trusted proxy is declared.",
+      "code_changes": [
+        {
+          "file_name": "backend/appointments/views_booking.py",
+          "fixed_code": "    candidates = []\n    if trust_xff:\n        # CF-Connecting-IP is only authoritative behind Cloudflare. Declaring it\n        # in TRUSTED_PROXY_HEADERS is what makes it trusted, nothing else.\n        candidates += [('HTTP_CF_CONNECTING_IP', True), ('HTTP_X_REAL_IP', False), ('HTTP_X_FORWARDED_FOR', False)]"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "Trivially automatable and no credential is needed."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "Queue flooding with attacker-chosen patient identity, SSE noise on every dashboard, poisoned IP values in the audit trail, and exhaustion of a shared bucket that can lock out genuine patients."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "The control flow is a six-line block read directly."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "cbs-unauth-webhook-row-writes",
+    "title": "Non-Telegram payloads skip the messaging webhook secret and still write database rows",
+    "description": "InboundWebhookView decides whether to demand the Telegram secret by looking at the payload shape: source defaults to telegram and the check runs when the body has a message or callback_query key. A caller who sends channel: sms, or any body without those keys, reaches the rest of the view unauthenticated in every mode, where the view creates an IdempotencyKey row from an attacker-chosen identifier and an AuditLog row, and returns 200 processed. The idempotency table is unique on key, so the same call also lets an outsider occupy keys that a genuine gateway delivery will later need.",
+    "root_cause": "Authentication is conditional on the shape of data the attacker supplies, instead of being required for the route.",
+    "intended_behavior": "Every inbound gateway delivery authenticates, and no unauthenticated request causes a write.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "backend/appointments/views_realtime.py",
+        "line": 138,
+        "scope": "InboundWebhookView.post",
+        "description": "payload_is_telegram is derived from request.data, so the caller chooses whether the check applies."
+      },
+      {
+        "kind": "propagation",
+        "file": "backend/appointments/views_realtime.py",
+        "line": 152,
+        "scope": "InboundWebhookView.post",
+        "description": "The fail-closed branch fires only when payload_is_telegram is true."
+      },
+      {
+        "kind": "sink",
+        "file": "backend/appointments/views_realtime.py",
+        "line": 193,
+        "scope": "InboundWebhookView.post",
+        "description": "IdempotencyKey.objects.get_or_create then AuditLog.objects.create run with no authentication for that branch."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "backend/appointments/views_realtime.py",
+        "line": 130,
+        "description": "permission_classes = [AllowAny] on this view, so the shape test is the only gate."
+      },
+      {
+        "file": "backend/appointments/views_realtime.py",
+        "line": 169,
+        "description": "Only requirement is a non-empty update_id or idempotency_key, taken from the body."
+      },
+      {
+        "file": "backend/appointments/models.py",
+        "line": 737,
+        "description": "key is unique, which turns the write into a pre-emption primitive as well as a growth one."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "authentication_level",
+        "description": "None required for the non-Telegram branch, in any mode."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "An anonymous client that wants to insert audit rows, pre-occupy idempotency keys, or grow the table without bound.",
+      "payloads": [
+        "{\"channel\":\"sms\",\"update_id\":\"pre-empt-1\"}",
+        "{\"channel\":\"web\",\"idempotency_key\":\"<a key a real gateway will later send>\"}"
+      ],
+      "instructions": [
+        "Read lines 138-159 to see that the secret requirement is conditioned on attacker-supplied data.",
+        "Owner confirmation step locally: post the first payload with no secret header, observe 200 processed, then post the same body again and observe duplicate_ignored, proving the first write persisted."
+      ],
+      "observed_result": "Confirmed statically: an unauthenticated POST causes two persisted rows and can make a later legitimate delivery look like a duplicate. No live probe was run."
+    },
+    "remediation": {
+      "strategy": "Require a secret for the route before inspecting the body, and keep per-gateway secrets distinct; reject unknown sources instead of defaulting to telegram.",
+      "code_changes": [
+        {
+          "file_name": "backend/appointments/views_realtime.py",
+          "fixed_code": "    def post(self, request):\n        clinic = ClinicSetting.get_settings()\n        source = str(request.data.get('channel', '') or '').strip().lower()\n        if source not in ('telegram', 'whatsapp', 'sms'):\n            return Response({'error': 'UNKNOWN_SOURCE'}, status=status.HTTP_400_BAD_REQUEST)\n        # Authentication precedes any payload-shape decision and any write.\n        if source == 'telegram':\n            expected = clinic.custom_config.get('telegram_secret_token') or settings.TELEGRAM_WEBHOOK_SECRET\n            provided = request.META.get('HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN')\n            if not expected or not provided or not secrets.compare_digest(str(expected), str(provided)):\n                return Response({'error': 'INVALID_WEBHOOK_SECRET'}, status=status.HTTP_403_FORBIDDEN)\n        elif not verify_webhook_secret(request):\n            return Response({'error': 'INVALID_WEBHOOK_SECRET'}, status=status.HTTP_403_FORBIDDEN)"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "Unauthenticated write on a documented route with no preconditions."
+      },
+      "impact": {
+        "score": "low",
+        "reason": "No patient data is disclosed and no booking state changes; the harm is unbounded row growth, audit noise and idempotency-key pre-emption."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "The conditional is explicit in the view body read line by line."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "cbs-no-refresh-revocation",
+    "title": "Logout does not end a session: 30-day refresh tokens are never revoked anywhere",
+    "description": "Login issues a 30-day refresh token and StaffLogoutView only deletes two cookies. There is no blacklist app installed, BLACKLIST_AFTER_ROTATION is False, and nothing tracks token identity, so a token that has been copied before logout keeps working for its full lifetime. The one real control that exists is the per-request is_active killswitch, which only helps once an administrator deactivates the whole account.",
+    "root_cause": "Stateless tokens were adopted without any server-side revocation state, while the product promise attached to them is a revocable session.",
+    "intended_behavior": "Logout, password change and account suspension all invalidate previously issued credentials immediately.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "backend/appointments/views_auth.py",
+        "line": 259,
+        "scope": "StaffLogoutView.post",
+        "description": "Two delete_cookie calls and nothing else; no blacklist write and no token version bump."
+      },
+      {
+        "kind": "propagation",
+        "file": "backend/appointments/views_auth.py",
+        "line": 212,
+        "scope": "StaffRefreshView.post",
+        "description": "Accepts the refresh value from the request body, so a copied string is redeemable from anywhere."
+      },
+      {
+        "kind": "sink",
+        "file": "backend/core/settings.py",
+        "line": 157,
+        "scope": "SIMPLE_JWT",
+        "description": "ROTATE_REFRESH_TOKENS True with BLACKLIST_AFTER_ROTATION False, and rest_framework_simplejwt.blacklist is not in INSTALLED_APPS."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "backend/appointments/views_auth.py",
+        "line": 582,
+        "description": "An admin password reset changes the hash but cannot invalidate sessions already issued, so a stolen refresh token survives a forced password change."
+      },
+      {
+        "file": "backend/appointments/authentication.py",
+        "line": 62,
+        "description": "The only server-side revocation is account deactivation, which disables the staff member rather than the credential."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "authentication_level",
+        "description": "The attacker needs a copied refresh token, obtained through the localStorage exposure above or a shared workstation."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Someone who once read the token from a browser profile or a log line.",
+      "payloads": [
+        "POST /api/v1/auth/refresh/ with body {\"refresh\":\"<copied token>\"} after the victim signed out"
+      ],
+      "instructions": [
+        "Read the logout body and the settings block: no revocation state exists to consult.",
+        "Owner confirmation step locally: log in, copy the refresh value, log out through the UI, then redeem it and observe 200 with a fresh access token."
+      ],
+      "observed_result": "Confirmed statically: signing out cannot end a session that was ever copied, for up to 30 days."
+    },
+    "remediation": {
+      "strategy": "Install the SimpleJWT blacklist app, rotate and blacklist on refresh, blacklist all outstanding tokens on logout, password reset, PIN reset and deactivation, and store a per-staff token version to invalidate in bulk.",
+      "code_changes": [
+        {
+          "file_name": "backend/appointments/views_auth.py",
+          "fixed_code": "    def post(self, request):\n        from rest_framework_simplejwt.tokens import RefreshToken\n        value = request.data.get('refresh') or request.COOKIES.get('clinic_refresh_token')\n        if value:\n            try:\n                RefreshToken(value).blacklist()\n            except Exception:\n                pass  # a token we cannot parse has nothing to revoke\n        res = response.Response({'detail': 'Successfully logged out.'}, status=status.HTTP_200_OK)\n        res.delete_cookie('clinic_access_token', samesite='Lax')\n        res.delete_cookie('clinic_refresh_token', samesite='Lax')\n        return res"
+        },
+        {
+          "file_name": "backend/core/settings.py",
+          "fixed_code": "    'BLACKLIST_AFTER_ROTATION': True,\n# and add 'rest_framework_simplejwt.token_blacklist' to INSTALLED_APPS, then migrate."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "medium",
+        "reason": "Needs a copied token, but the storage design makes that easy and logout is the response users expect to work."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "Persistent staff access to patient records for the remaining lifetime of the token, immune to password reset."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Absence of the blacklist app and of any revocation call is verifiable from INSTALLED_APPS and the logout body."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "cbs-is-active-string-truthiness",
+    "title": "Deactivating an account can silently do nothing because a non-empty string is truthy",
+    "description": "Both admin write paths coerce the incoming flag with bool() on whatever value arrived. JSON booleans behave correctly, but a form-encoded or string payload such as is_active=false or is_active=0 coerces to True, so the operation reports success and the account stays active. The response body echoes the same wrong value, so the administrator sees the outcome they asked for. In a system whose only session-revocation mechanism is deactivation, that is the control that fails.",
+    "root_cause": "Boolean fields are read from an untyped request payload with a Python truthiness cast instead of a validating serializer.",
+    "intended_behavior": "An invalid or falsey payload value is interpreted as the caller intended, or refused with a named error.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "backend/appointments/views_auth.py",
+        "line": 504,
+        "scope": "AdminStaffDetailView.patch",
+        "description": "staff.is_active = bool(request.data.get('is_active')) - bool('false') is True."
+      },
+      {
+        "kind": "propagation",
+        "file": "backend/appointments/views_auth.py",
+        "line": 675,
+        "scope": "AdminStaffToggleActiveView.post",
+        "description": "The same cast on the dedicated deactivation route."
+      },
+      {
+        "kind": "sink",
+        "file": "backend/appointments/authentication.py",
+        "line": 62,
+        "description": "Every later request consults is_active, so a stale True keeps a session alive that the admin believes they ended.",
+        "scope": "CookieJWTAuthentication.authenticate"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "backend/appointments/views_auth.py",
+        "line": 506,
+        "description": "The status fallback compares strings properly, which shows the intended semantics were understood elsewhere in the same block."
+      },
+      {
+        "file": "backend/appointments/serializers.py",
+        "line": 1,
+        "description": "A BooleanField is available in the sibling serializer used for creation, so the typed path already exists."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "authorization_role",
+        "description": "The caller is a clinic administrator using a client that sends the flag as a string, which is what a form encoding or a hand-written curl call does."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Not an attack route; a safety-relevant control failure for the administrator who must cut off access.",
+      "payloads": [
+        "PATCH /api/v1/staff/<id>/ with body is_active=false (form-encoded)",
+        "POST /api/v1/staff/<id>/toggle-active/ with body is_active=0"
+      ],
+      "instructions": [
+        "Read the two cast sites and Python's rule that any non-empty string is truthy.",
+        "Owner confirmation step locally: send the form-encoded payload and observe the response says is_active true while intending false, and that the target can still call /auth/me/."
+      ],
+      "observed_result": "Confirmed statically: the endpoint can report a completed deactivation while leaving the account active."
+    },
+    "remediation": {
+      "strategy": "Parse the flag through a serializer BooleanField and refuse a value that is not a clear truth or falsehood.",
+      "code_changes": [
+        {
+          "file_name": "backend/appointments/views_auth.py",
+          "fixed_code": "from rest_framework import serializers\n\nclass StaffActiveSerializer(serializers.Serializer):\n    is_active = serializers.BooleanField(required=False)\n    status = serializers.CharField(required=False, allow_blank=True)\n\n# in both views, replacing the bool(...) cast:\nflags = StaffActiveSerializer(data=request.data)\nflags.is_valid(raise_exception=True)\nif 'is_active' in flags.validated_data:\n    staff.is_active = flags.validated_data['is_active']"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "low",
+        "reason": "The dashboard sends a JSON boolean today, so it needs a non-browser client or a future UI change."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "The one working revocation control silently no-ops while reporting success."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Two explicit cast sites, and Python's coercion rule needs no reproduction."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "cbs-seeder-on-deploy",
+    "title": "Every production boot runs the demo seeder against the live clinic database",
+    "description": "Both start commands chain migrate, seed_clinic and the server. The seeder unconditionally update_or_creates the clinic settings row, creates the demo staff roster, and seeds inbound triage requests, calendar appointments and follow-up tasks with demo patient names. On a real deployment that means fictional patients appear in the receptionist queue on every restart, live configuration is overwritten from the template, and the audit trail fills with seeder rows.",
+    "root_cause": "A development convenience was placed in the deploy start command rather than in an explicit operator step.",
+    "intended_behavior": "Production boot performs schema migrations only; demo data requires a deliberate, guarded command.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "render.yaml",
+        "line": 12,
+        "scope": "startCommand",
+        "description": "bash -c \"python manage.py migrate && python manage.py seed_clinic && gunicorn ...\"."
+      },
+      {
+        "kind": "propagation",
+        "file": "backend/Procfile",
+        "line": 1,
+        "scope": "web",
+        "description": "The same chain for any Procfile platform."
+      },
+      {
+        "kind": "sink",
+        "file": "backend/appointments/management/commands/seed_clinic.py",
+        "line": 61,
+        "scope": "handle",
+        "description": "ClinicSetting.objects.update_or_create overwrites operational configuration on every boot."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "backend/appointments/management/commands/seed_clinic.py",
+        "line": 138,
+        "description": "Staff accounts are update_or_created on every run; only password and PIN assignment is guarded, at lines 151-158, by created or empty-hash and by SEED_DEMO_PASSWORDS."
+      },
+      {
+        "file": "SESSION_HANDOVER.md",
+        "line": 73,
+        "description": "The current workflow treats the seeder as the way to obtain demo patients, which is exactly what must not run on a live clinic database."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "The documented deploy path, unchanged."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Not an attack route; a data-integrity and confidentiality exposure created by the operator's own boot sequence.",
+      "payloads": [
+        "a container restart"
+      ],
+      "instructions": [
+        "Read the two start commands and confirm seed_clinic runs unconditionally before the server starts.",
+        "Read the seeder body to confirm it writes demo requests, appointments and follow-ups without an environment guard."
+      ],
+      "observed_result": "Confirmed statically: restart is enough to overwrite clinic configuration and insert fictional patient records into the live queue."
+    },
+    "remediation": {
+      "strategy": "Remove the seeder from both start commands and make it refuse to run against a live database unless an explicit acknowledgement variable is set.",
+      "code_changes": [
+        {
+          "file_name": "render.yaml",
+          "fixed_code": "    startCommand: bash -c \"python manage.py migrate && gunicorn core.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 0\""
+        },
+        {
+          "file_name": "backend/Procfile",
+          "fixed_code": "web: python manage.py migrate && gunicorn core.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 0"
+        },
+        {
+          "file_name": "backend/appointments/management/commands/seed_clinic.py",
+          "fixed_code": "    def handle(self, *args, **options):\n        if not os.environ.get('SEED_CLINIC_ALLOWED'):\n            raise CommandError(\n                'seed_clinic writes demo patients. Set SEED_CLINIC_ALLOWED=1 only on a '\n                'development or demo database.'\n            )"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "It runs on every deploy and every restart, with no flag required."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "Corrupted live configuration and fictional clinical records in front of staff, which in a patient-facing system is both an integrity and a trust problem."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Both start commands and the seeder body are explicit tracked text."
+    }
+  },
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "cbs-sse-origin-reflection",
+    "title": "The SSE response reflects any Origin with credentials allowed",
+    "description": "EventStreamView copies the request's Origin header into Access-Control-Allow-Origin and sets Access-Control-Allow-Credentials: true, bypassing the CORS policy configured in settings. A page on any site can therefore open an EventSource at the stream, and if the browser attaches the session cookie the attacker's page reads a live feed of patient names and appointments. The authentication class also accepts ?token=, which the frontend uses, but an attacker cannot obtain that value.",
+    "claimed_root_cause": "Hand-rolled CORS headers on a streaming response instead of relying on the configured origin allowlist.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "backend/appointments/views_realtime.py",
+        "line": 67,
+        "scope": "EventStreamView.get",
+        "description": "origin = request.META.get('HTTP_ORIGIN'); response['Access-Control-Allow-Origin'] = origin."
+      },
+      {
+        "kind": "propagation",
+        "file": "backend/appointments/views_realtime.py",
+        "line": 70,
+        "scope": "EventStreamView.get",
+        "description": "Access-Control-Allow-Credentials true alongside the reflected origin."
+      },
+      {
+        "kind": "sink",
+        "file": "frontend/src/services/apiService.js",
+        "line": 762,
+        "scope": "connectEventStream",
+        "description": "The client opens the stream with withCredentials, showing the cookie path is the intended one."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "backend/appointments/views_realtime.py",
+        "line": 40,
+        "description": "The view is staff-authenticated, so the attack needs the session to travel cross-site."
+      },
+      {
+        "file": "backend/appointments/views_auth.py",
+        "line": 134,
+        "description": "The access cookie is SameSite=Lax, which browsers do not send on a cross-site EventSource."
+      }
+    ],
+    "blockers": [
+      "The decisive fact is whether a supported browser attaches clinic_access_token to a cross-origin EventSource. SameSite=Lax says no, so the reflected header is currently unreachable, but staging is not deployed and no browser probe was run in this audit."
+    ],
+    "validation_plan": {
+      "local": "Serve the app on 127.0.0.1:8000 with the frontend on 127.0.0.1:5173, sign in, then from a page on a different loopback port open EventSource('http://127.0.0.1:8000/api/v1/realtime/stream/', {withCredentials:true}) and record whether events arrive or the stream 401s.",
+      "deployment": "On staging, repeat the same probe from an unrelated origin and capture the response headers plus whether the request carried the cookie. If it 401s, keep the fix as hardening; if events arrive, treat it as a cross-origin patient-data disclosure."
+    }
+  },
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "cbs-n8n-expression-injection",
+    "title": "Patient-controlled text flows into n8n expressions in response and log nodes",
+    "description": "n8n evaluates {{ }} expressions inside the fields of respond and code nodes, and workflow 01's response bodies interpolate values taken from the upstream request, for example the request id in Respond Open Hours ACK. If any patient-supplied field reaches an expression-bearing field, a body such as {{ ... }} could be evaluated with the workflow's privileges, and the environment contract deliberately enables $env access inside code nodes, which exposes DJANGO_WEBHOOK_SECRET and provider tokens.",
+    "claimed_root_cause": "Untrusted request data interpolated into n8n expression fields, combined with N8N_BLOCK_ENV_ACCESS_IN_NODE=false.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "n8n/workflows/01_intake_webhook.json",
+        "line": 13,
+        "scope": "Patient Intake Webhook",
+        "description": "Accepts an arbitrary JSON body."
+      },
+      {
+        "kind": "propagation",
+        "file": "n8n/workflows/01_intake_webhook.json",
+        "line": 23,
+        "scope": "Normalize Input & E.164 Phone",
+        "description": "Passes patient_name, notes and channel onward with no expression-context stripping."
+      },
+      {
+        "kind": "sink",
+        "file": "n8n/.env.example",
+        "line": 81,
+        "scope": "N8N_BLOCK_ENV_ACCESS_IN_NODE",
+        "description": "Set to false, so expressions inside nodes can read every secret in the n8n process environment."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "n8n/workflows/06_provider_simulator.json",
+        "line": 22,
+        "description": "Respond nodes emit responseBody as an expression over request body data, showing the pattern in use in this instance."
+      },
+      {
+        "file": "n8n/.env.example",
+        "line": 9,
+        "description": "The contract states that code nodes need $env and therefore asks operators to unblock environment access in nodes."
+      }
+    ],
+    "blockers": [
+      "Whether n8n re-evaluates expression syntax found inside data values depends on the installed n8n version and on the exact field type of each respond node. That cannot be settled from the workflow JSON alone, and this audit did not run the target's code or browser against a live n8n instance because no OS-enforced sandbox was available."
+    ],
+    "validation_plan": {
+      "local": "On the owner's own n8n, POST to /webhook/intake with patient_name set to {{ $env.DJANGO_WEBHOOK_SECRET }} and read back the execution output and the response body. If the expression resolves, the secret is recoverable through the API response or the execution log.",
+      "deployment": "If it resolves, set N8N_BLOCK_ENV_ACCESS_IN_NODE=true and move the adapter secrets into named n8n credentials, which are not readable from an expression, then re-run the probe."
+    }
+  },
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "cbs-debug-default-telegram-accept",
+    "title": "DEBUG defaults to True, and in DEBUG mode unauthenticated Telegram-shaped payloads are accepted",
+    "description": "settings.py sets DEBUG from DJANGO_DEBUG with a default of True, and InboundWebhookView's fail-closed branch only fires when DEBUG is False. So an environment that forgets DJANGO_DEBUG=False both exposes Django's debug error pages, with stack frames and settings, and accepts forged Telegram payloads without any secret. The two tracked manifests do set the variable to False, which is why this is unresolved rather than confirmed.",
+    "claimed_root_cause": "Secure-off behaviour keyed to a setting whose default is the insecure value.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "backend/core/settings.py",
+        "line": 22,
+        "scope": "DEBUG",
+        "description": "os.environ.get('DJANGO_DEBUG', 'True') - absent means debug mode."
+      },
+      {
+        "kind": "propagation",
+        "file": "backend/appointments/views_realtime.py",
+        "line": 152,
+        "scope": "InboundWebhookView.post",
+        "description": "The reject branch requires not DEBUG, so a forgotten variable turns the check off."
+      },
+      {
+        "kind": "sink",
+        "file": "backend/appointments/services/telegram_service.py",
+        "line": 1,
+        "scope": "handle_telegram_webhook",
+        "description": "Processes callback and message payloads into booking state."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "render.yaml",
+        "line": 17,
+        "description": "Render is covered: DJANGO_DEBUG False is declared."
+      },
+      {
+        "file": "backend/Procfile",
+        "line": 1,
+        "description": "No manifest exists for Railway, which the architecture names as a target, so that path relies on the operator setting the variable by hand."
+      }
+    ],
+    "blockers": [
+      "The decisive fact is the environment of the actual staging and production hosts. No deployment exists yet and this audit does not probe external or shared infrastructure, so neither Railway's variables nor the effective DEBUG value could be observed."
+    ],
+    "validation_plan": {
+      "local": "Start the backend with DJANGO_DEBUG unset and confirm GET / returns the debug page and that an unsigned Telegram-shaped webhook is accepted, to see exactly what a forgotten variable costs.",
+      "deployment": "On each host, read the running setting through a deliberate admin-only diagnostic rather than the public health payload, and add a Railway template that declares DJANGO_DEBUG, DJANGO_SECRET_KEY and WEBHOOK_SECRET as required."
+    }
+  },
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "cbs-sqlite-default-phi-at-rest",
+    "title": "The default datastore is a file on disk, with unencrypted patient identifiers and no pruning",
+    "description": "settings.py falls back to sqlite:///backend/db.sqlite3 whenever DATABASE_URL is absent, and models store patient name, phone, date of birth, gender and free-text notes with no field-level encryption. On an ephemeral host a restart discards the schedule, and on a persistent volume the file is a single unencrypted copy of clinical records with no backup or retention story in the repository. IdempotencyKey rows also carry an expires_at that nothing enforces or prunes, so the tables only grow.",
+    "claimed_root_cause": "Development defaults were not separated from deployment requirements, and no lifecycle job was written for the rows that have expiry fields.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "backend/core/settings.py",
+        "line": 87,
+        "scope": "DATABASES",
+        "description": "dj_database_url.config defaulting to a SQLite file beside the code."
+      },
+      {
+        "kind": "propagation",
+        "file": "backend/appointments/models.py",
+        "line": 442,
+        "scope": "BookingRequest",
+        "description": "Plain CharField and DateField columns for name, phone, date of birth, gender and notes."
+      },
+      {
+        "kind": "sink",
+        "file": "backend/appointments/models.py",
+        "line": 739,
+        "scope": "IdempotencyKey.expires_at",
+        "description": "Written by the webhook view but never queried or deleted anywhere in the app."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "SESSION_HANDOVER.md",
+        "line": 81,
+        "description": "The project records that CI, Docker and Postgres or MySQL verification have not started, so SQLite is the only engine ever exercised."
+      },
+      {
+        "file": "TEST.md",
+        "line": 924,
+        "description": "The portability checklist still has Postgres and MySQL rows open."
+      }
+    ],
+    "blockers": [
+      "Which engine the real deployment uses, where its volume lives, and how it is backed up are platform facts outside this repository. Whether unencrypted PHI at rest is a violation for this clinic also depends on its agreed data-protection obligations, which are not recorded in the repo."
+    ],
+    "validation_plan": {
+      "local": "Run the suite against a Postgres container to prove select_for_update and the expiry sweep behave identically, and add a management command that deletes expired idempotency keys, tested red-first.",
+      "deployment": "Point DATABASE_URL at a managed Postgres instance, confirm in /health/ that the engine is not SQLite, and record the backup and retention policy the clinic accepts for patient data."
+    }
+  },
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "cbs-doctor-silent-reassignment",
+    "title": "An unrecognised doctor identifier silently books the patient with the first doctor in the table",
+    "description": "resolve_doctor_or_default falls back to Doctor.objects.first() for an empty identifier, and again when a name, slug or email lookup finds nothing. DispatchOffersView and the booking serializer both route through it, so a stale or mistyped identifier in a dispatch payload creates an offer under a different clinician than reception selected, and the patient is told about a time they cannot keep. This is an integrity defect rather than a proven control bypass, which is why it needs one fact confirmed.",
+    "claimed_root_cause": "Best-effort identifier resolution inherited from the demo era, left in place after real UUIDs became the norm.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "backend/appointments/views_booking.py",
+        "line": 414,
+        "scope": "DispatchOffersView.post",
+        "description": "doctor = resolve_doctor_or_default(s.get('doctor_id')) for each reception pick."
+      },
+      {
+        "kind": "propagation",
+        "file": "backend/appointments/views_booking.py",
+        "line": 125,
+        "scope": "resolve_doctor_or_default",
+        "description": "return doc or Doctor.objects.first() - an unqualified fallback."
+      },
+      {
+        "kind": "sink",
+        "file": "backend/appointments/models.py",
+        "line": 551,
+        "scope": "SlotOffer",
+        "description": "The offer is created with that doctor and dispatch copy names them to the patient."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "backend/appointments/views_booking.py",
+        "line": 416,
+        "description": "The view does refuse when resolution returns nothing, which shows an explicit failure was the intent, but the fallback prevents that branch from ever firing."
+      },
+      {
+        "file": "backend/appointments/serializers_booking.py",
+        "line": 1,
+        "description": "A second copy of the same resolver exists in the serializer layer, so the behaviour is duplicated."
+      }
+    ],
+    "blockers": [
+      "Whether any current caller actually sends an unresolvable identifier needs a check of the frontend payloads and the n8n adapter, and whether the wrong-doctor offer reaches a patient depends on the receptionist noticing the name on screen. Source alone establishes the fallback, not its reachability."
+    ],
+    "validation_plan": {
+      "local": "Add a red-first Django test that posts a dispatch with a plausible but unknown doctor_id and assert 400 with a named reason instead of an offer for another clinician; then delete the fallback and let both copies share one resolver.",
+      "deployment": "Grep staging request bodies for dispatches whose doctor_id did not match the offered doctor row, to see whether it has happened to real patients."
+    }
+  }
+]

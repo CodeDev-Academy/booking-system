@@ -45,6 +45,29 @@ const API_BASE_URL =
     : `${typeof window !== 'undefined' ? window.location.origin : ''}/api/v1`);
 
 /**
+ * Audit F4 (2026-11-26) — tokens are no longer persisted in localStorage.
+ *
+ * localStorage is readable by any script on the page, so one XSS (or one
+ * malicious dependency) could copy a 30-day refresh token out of the browser.
+ * The backend already issues HttpOnly cookies that JavaScript cannot read, so
+ * the frontend now relies on them:
+ *
+ * - the access token lives in this module's memory only (lost on reload, which
+ *   is fine — refreshSession() re-arms it from the HttpOnly cookie on boot);
+ * - the refresh token never leaves the HttpOnly cookie;
+ * - every request sends cookies (`credentials: 'include'`).
+ */
+let memoryAccessToken = null;
+
+export function setAccessToken(token) {
+  memoryAccessToken = token || null;
+}
+
+export function getAccessToken() {
+  return memoryAccessToken;
+}
+
+/**
  * Standard fetch wrapper with JSON headers, error unwrapping, credentials,
  * support for binary/blob downloads (CSV), and automatic 401 session ejection.
  */
@@ -56,15 +79,17 @@ async function request(endpoint, options = {}) {
     ...(options.headers || {}),
   };
 
-  // Attach auth token if present
-  const token = typeof localStorage !== 'undefined' ? localStorage.getItem('cbs_auth_token') : null;
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
+  // Attach the in-memory access token when this page load has one. After a
+  // reload the HttpOnly cookie carries the session instead.
+  if (memoryAccessToken) {
+    headers.Authorization = `Bearer ${memoryAccessToken}`;
   }
 
   try {
     const res = await fetch(url, {
       ...options,
+      // Audit F4: the session cookies are HttpOnly and must ride along.
+      credentials: 'include',
       headers,
     });
 
@@ -86,8 +111,7 @@ async function request(endpoint, options = {}) {
           }
         }
         if (!isAuthAttempt && typeof window !== 'undefined') {
-          localStorage.removeItem('cbs_auth_token');
-          localStorage.removeItem('cbs_refresh_token');
+          setAccessToken(null);
           window.dispatchEvent(
             new CustomEvent('cbs_auth_unauthorized', {
               detail: { endpoint, status: res.status },
@@ -134,18 +158,19 @@ async function request(endpoint, options = {}) {
  * token. Returns true when the session was renewed. A failure returns false
  * (the caller decides whether to eject); the refresh call itself never
  * triggers a renewal loop — /auth/refresh is an auth attempt.
+ *
+ * Audit F4: the refresh token is read from the HttpOnly cookie by the server;
+ * the browser sends it because request() uses `credentials: 'include'`. The
+ * body is empty on purpose — no token is ever readable by JavaScript.
  */
 async function refreshSession() {
-  const refreshToken =
-    typeof localStorage !== 'undefined' ? localStorage.getItem('cbs_refresh_token') : null;
-  if (!refreshToken) return false;
   try {
     const data = await request('/auth/refresh/', {
       method: 'POST',
-      body: JSON.stringify({ refresh: refreshToken }),
+      body: JSON.stringify({}),
     });
     if (data && data.access) {
-      localStorage.setItem('cbs_auth_token', data.access);
+      setAccessToken(data.access);
       return true;
     }
     return false;
@@ -249,16 +274,28 @@ export const apiService = {
   // 2. Staff Authentication & Governance
   // ==========================================
   async login(email, password, website_url = '') {
-    return request('/auth/login/', {
+    const data = await request('/auth/login/', {
       method: 'POST',
       body: JSON.stringify({ email, password, website_url }),
     });
+    // Audit F4: keep the access token in memory only. The refresh token stays
+    // in the HttpOnly cookie the server just set.
+    if (data && data.access) setAccessToken(data.access);
+    return data;
   },
 
   async logout() {
-    return request('/auth/logout/', {
+    const result = await request('/auth/logout/', {
       method: 'POST',
     }).catch(() => null);
+    setAccessToken(null);
+    return result;
+  },
+
+  // Audit F4: a 401 ejection or a user switch must drop the in-memory token
+  // even if the logout request never completes.
+  clearAccessToken() {
+    setAccessToken(null);
   },
 
   async fetchMe() {
@@ -742,9 +779,10 @@ export const apiService = {
   // 6. Real-Time SSE, Presence & Webhooks
   // ==========================================
   connectEventStream(onEvent, onError) {
-    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('cbs_auth_token') : null;
-    const queryParam = token ? `?token=${encodeURIComponent(token)}` : '';
-    const sseUrl = `${API_BASE_URL}/realtime/stream/${queryParam}`;
+    // Audit F4/F5: no token in the URL. EventSource sends the HttpOnly session
+    // cookie because withCredentials is on, so nothing secret ever appears in
+    // server logs, browser history or Referer headers.
+    const sseUrl = `${API_BASE_URL}/realtime/stream/`;
     let eventSource = null;
     let isClosed = false;
 
